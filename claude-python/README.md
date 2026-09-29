@@ -386,8 +386,9 @@ peticiones no aporta información y los endpoints se pueden elegir según su pes
 - **Javalin:** las rutas construidas en tiempo de ejecución (concatenando
   variables) no se pueden leer del bytecode. Se omiten y salen como aviso.
 - **Spring:**
-  - Los `@InitBinder` que prohíben campos no se interpretan. Esos campos
-    aparecen como parámetros opcionales (por ejemplo `id` en PetClinic).
+  - De los `@InitBinder` se leen `setAllowedFields` y `setDisallowedFields`
+    con textos constantes (por ejemplo `id` en PetClinic). Una lista
+    construida en tiempo de ejecución no se lee.
   - Las anotaciones de mapping propias (una `@GetJson` que envuelva
     `@GetMapping`) no se reconocen. Las anotaciones de controlador propias sí.
 - **Nombres de parámetros:** si el jar se compiló sin `-parameters` ni `-g` y

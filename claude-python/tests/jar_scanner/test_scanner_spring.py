@@ -11,7 +11,7 @@ from morfeo.jar_scanner.descriptors import JavaType
 from morfeo.jar_scanner.dto import SchemaBuilder
 from morfeo.jar_scanner.model import Endpoint
 from morfeo.jar_scanner.scanner import write_endpoints
-from morfeo.jar_scanner.spring import SpringScanner
+from morfeo.jar_scanner.spring import BinderRules, SpringScanner
 
 pytestmark = pytest.mark.javac
 
@@ -159,6 +159,7 @@ def test_forms(doc: dict[str, Any]) -> None:
     create = e["POST /customers/new"]
     assert create["consumes"] == ["application/x-www-form-urlencoded"]
     p = params(create)
+    assert ("id", "form") not in p  # @InitBinder: binder.setDisallowedFields("id")
     assert p[("firstName", "form")]["required"] is True  # @Valid + @NotBlank
     assert p[("address", "form")]["required"] is False
     find = params(e["GET /customers/find"])
@@ -230,3 +231,10 @@ def test_corrupt_nested_jar_is_a_warning(jars: Any, tmp_path: Any) -> None:
     doc = scan_jar(target, include_lib=["roto.jar"])
     assert "jar anidado ilegible, se ignora: BOOT-INF/lib/roto.jar" in doc["warnings"]
     assert {e["id"] for e in doc["endpoints"]} == EXPECTED_IDS
+
+
+def test_binder_rules_patterns() -> None:
+    rules = BinderRules(allowed=["name", "address*"], disallowed=["addressSecret"])
+    assert rules.accepts("name") and rules.accepts("addressLine1")
+    assert not rules.accepts("id") and not rules.accepts("addressSecret")
+    assert BinderRules().accepts("cualquiera")
