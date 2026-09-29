@@ -52,7 +52,7 @@ CLF_TIMESTAMP_FORMAT = "%d/%b/%Y:%H:%M:%S %z"
 
 # Para la autodetección basta con que las cuatro primeras columnas del
 # formato pipe tengan la forma esperada: algo, método, ruta y status.
-_PIPE_DETECT = re.compile(r"^\s*[^|\s][^|]*\|\s*[A-Za-z]+\s*\|\s*\S+\s*\|\s*\d{3}\s*(\||$)")
+_PIPE_DETECT = re.compile(r"^\s*[^|\s][^|]*\|\s*[A-Za-z]+\s*\|\s*[^|]*?\S\s*\|\s*\d{3}\s*(\||$)")
 _CLF_DETECT = re.compile(CLF_PATTERN)
 
 

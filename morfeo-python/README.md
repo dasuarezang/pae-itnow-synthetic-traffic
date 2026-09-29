@@ -227,7 +227,7 @@ tráfico para cualquier otra aplicación escaneada. La semilla por defecto es
 
 ## 4. Formatos de log
 
-`--format auto` (por defecto) mira la primera línea y elige uno de estos:
+`--format auto` (por defecto) mira las primeras 20 líneas y elige el formato de la primera que reconoce. Los ficheros pueden estar en UTF-8, con o sin BOM, o en la codificación de Windows (Windows-1252), con finales de línea de Linux o de Windows. Formatos:
 
 | Formato | Ejemplo de línea | El timestamp es |
 |---|---|---|
@@ -410,7 +410,7 @@ peticiones no aporta información y los endpoints se pueden elegir según su pes
 python -m pytest
 ```
 
-Son 74 tests y tardan unos 20 s. Los del escáner compilan con `javac` una app
+Son 79 tests y tardan unos 20 s. Los del escáner compilan con `javac` una app
 Spring de ejemplo, una app Javalin y un war, y montan los jars igual que
 Spring Boot. Si no hay JDK instalado, esos tests se saltan. El test de
 integración ejecuta `morfeo generate` sobre el jar real del backend.
