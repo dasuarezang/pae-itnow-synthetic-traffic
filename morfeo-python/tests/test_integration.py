@@ -49,7 +49,10 @@ def test_generate_writes_all_artifacts(pipeline_out: Path) -> None:
 
 
 def test_endpoint_ids_join_across_modules(pipeline_out: Path) -> None:
-    endpoints = {e["id"] for e in read_json(pipeline_out / "endpoints.json")["endpoints"]}
+    doc = read_json(pipeline_out / "endpoints.json")["endpoints"]
+    # un endpoint ANY del jar aparece en el perfil con el método real del log
+    endpoints = {e["id"] for e in doc} | {f"{m} {e['path']}" for e in doc if e["method"] == "ANY"
+                                          for m in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")}
     assert {
         "GET /api/saldo/{id}",
         "POST /api/ingreso",

@@ -74,11 +74,11 @@ analyze: 10173 peticiones, 2919 sesiones, 199 sin endpoint, en build/analysis.js
 train: 4 endpoints (199 peticiones sin endpoint excluidas) en build/profile.json
 Validación del modelo de tráfico
   Referencia: sesiones reservadas (holdout), 840 sesiones reales y 840 sintéticas (semilla 42)
-  Tiempo de espera, KS: D = 0.022, p = 0.7065 (2034 reales, 2040 sintéticos)
-  Peticiones por sesión, KS: D = 0.020, p = 0.9950
-  Matriz de transición, Markov: TV ponderada = 0.021, diferencia máxima = 0.098
-  Matriz de transición, base sin memoria: TV ponderada = 0.284, diferencia máxima = 0.323
-  Mezcla de endpoints, TV: Markov 0.016, base 0.011
+  Tiempo de espera, KS: D = 0.034, p = 0.1725 (2034 reales, 2141 sintéticos)
+  Peticiones por sesión, KS: D = 0.024, p = 0.9694
+  Matriz de transición, Markov: TV ponderada = 0.031, diferencia máxima = 0.098
+  Matriz de transición, base sin memoria: TV ponderada = 0.288, diferencia máxima = 0.296
+  Mezcla de endpoints, TV: Markov 0.009, base 0.016
   Umbrales: D <= 0.1, TV ponderada <= 0.05
   Veredicto: tiempos de espera correcto, longitud de sesión correcto, transiciones correcto
 
@@ -384,7 +384,7 @@ peticiones no aporta información y los endpoints se pueden elegir según su pes
 ## 8. Limitaciones conocidas
 
 - **Javalin:** las rutas construidas en tiempo de ejecución (concatenando
-  variables) no se detectan; salen como aviso.
+  variables) no se pueden leer del bytecode. Se omiten y salen como aviso.
 - **Spring:**
   - Los `@InitBinder` que prohíben campos no se interpretan. Esos campos
     aparecen como parámetros opcionales (por ejemplo `id` en PetClinic).
@@ -410,7 +410,7 @@ peticiones no aporta información y los endpoints se pueden elegir según su pes
 python -m pytest
 ```
 
-Son 68 tests y tardan unos 20 s. Los del escáner compilan con `javac` una app
+Son 74 tests y tardan unos 20 s. Los del escáner compilan con `javac` una app
 Spring de ejemplo, una app Javalin y un war, y montan los jars igual que
 Spring Boot. Si no hay JDK instalado, esos tests se saltan. El test de
 integración ejecuta `morfeo generate` sobre el jar real del backend.

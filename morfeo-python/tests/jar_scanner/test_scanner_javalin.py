@@ -31,6 +31,9 @@ def test_javalin_fixture(jars: Any) -> None:
         "DELETE /api/orders/{id}",
     }
     assert doc["frameworks"] == ["javalin"]
+    # base + "/stock" no es constante: se omite con aviso en vez de inventar la ruta
+    assert not any("stock" in k or k == "GET /api/v2" for k in e)
+    assert any("construida en tiempo de ejecución" in w for w in doc["warnings"])
     assert doc["jar"]["layout"] == "plain"
     # ApiBuilder anidado, <param> pasa a {param}
     assert ("userId", "path") in params(e["GET /admin/users/{userId}"])

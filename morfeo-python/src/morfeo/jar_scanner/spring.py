@@ -276,20 +276,32 @@ class SpringScanner:
         ancestors: list[tuple[ClassFile, dict[str, JavaType]]],
         class_mapping: MappingInfo | None,
     ) -> list[Endpoint]:
-        declarations: dict[tuple[str, int], list[_Declaration]] = {}
-        order: list[tuple[str, int]] = []
+        # Una entrada por método concreto (nombre y descriptor exactos). Las
+        # declaraciones de superclases e interfaces se unen a la entrada con el
+        # mismo descriptor; si no hay (los genéricos cambian el descriptor), a la
+        # única con el mismo nombre y número de parámetros. Así dos métodos
+        # sobrecargados de la misma clase no se mezclan.
+        groups: list[list[_Declaration]] = []
+        by_descriptor: dict[tuple[str, str], list[_Declaration]] = {}
         for c, bindings in [(cls, {})] + ancestors:
             for m in c.methods:
                 if not _is_handler_candidate(m):
                     continue
-                key = (m.name, _param_count(m))
-                if key not in declarations:
-                    declarations[key] = []
-                    order.append(key)
-                declarations[key].append(_Declaration(c, m, bindings))
+                d = _Declaration(c, m, bindings)
+                group = by_descriptor.get((m.name, m.descriptor))
+                if group is None and c is not cls:
+                    same_arity = [
+                        g for g in groups if g[0].method.name == m.name and _param_count(g[0].method) == _param_count(m)
+                    ]
+                    group = same_arity[0] if len(same_arity) == 1 else None
+                if group is None:
+                    group = []
+                    groups.append(group)
+                if not any(x.cls is c for x in group):
+                    group.append(d)
+                by_descriptor.setdefault((m.name, m.descriptor), group)
         out: list[Endpoint] = []
-        for key in order:
-            decls = declarations[key]
+        for decls in groups:
             mapping = next((read_mapping(d.method.annotations) for d in decls if read_mapping(d.method.annotations)), None)
             if mapping is None:
                 continue

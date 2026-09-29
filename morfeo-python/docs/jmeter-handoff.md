@@ -15,6 +15,11 @@ bloque JMeter.
 | Curva de carga por hora | `hourly_curve.hours[].sessions_per_hour` y `rps` | Hora local en `hourly_curve.timezone` |
 | Errores esperados | `endpoints[id].error_rate` | Sirve para decidir qué respuestas no cuentan como fallo del sistema |
 
+Un endpoint con `method: "ANY"` en `endpoints.json` (un `@RequestMapping`
+sin método en Spring) aparece en `profile.json` con el método real de los logs:
+`ANY /x` en el jar puede ser `GET /x` y `POST /x` en el perfil. Para unirlos,
+comparad la ruta y aceptad cualquier método cuando el del jar sea `ANY`.
+
 Los estados con `matched: false` son rutas de los logs que no casan con ningún
 endpoint del jar (por ejemplo, 404 a rutas inexistentes). Conviene decidir en
 el bloque JMeter si se reproducen o se descartan.

@@ -70,6 +70,14 @@ def _add_generate(sub: argparse._SubParsersAction) -> None:  # type: ignore[type
 
 
 def _run_generate(args: argparse.Namespace) -> int:
+    try:
+        return _generate(args)
+    except (OSError, ValueError) as exc:
+        print(f"morfeo generate: {exc}", file=sys.stderr)
+        return 1
+
+
+def _generate(args: argparse.Namespace) -> int:
     from morfeo.common import write_json
     from morfeo.jar_scanner import scan_jar, write_endpoints
     from morfeo.log_analyzer import analyze, load_parser_config, read_logs, write_analysis

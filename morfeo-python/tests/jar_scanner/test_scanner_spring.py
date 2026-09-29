@@ -41,6 +41,8 @@ EXPECTED_IDS = {
     "GET /old/a",
     "GET /old/b",
     "GET /reports/daily",
+    "GET /search/by-id/{id}",
+    "GET /search/by-name",
     "POST /v2/cards",
     "POST /v2/cards/import",
     "DELETE /v2/cards/{cardId}",
@@ -144,6 +146,12 @@ def test_inherited_mappings(doc: dict[str, Any]) -> None:
         assert any("sin implementación" in n for n in e[orphan]["notes"])
     # HttpEntity<List<CardDto>>
     assert e["POST /v2/cards/import"]["body"]["schema"]["type"] == "array"
+
+
+def test_overloaded_handlers_are_kept_apart(doc: dict[str, Any]) -> None:
+    e = by_id(doc)
+    assert set(params(e["GET /search/by-id/{id}"])) == {("id", "path")}
+    assert set(params(e["GET /search/by-name"])) == {("name", "query")}
 
 
 def test_forms(doc: dict[str, Any]) -> None:
