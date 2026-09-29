@@ -129,7 +129,8 @@ def validate(
     baseline_diff = matrix_diff(real_counts, _probabilities(count_from_sequences(baseline)))
     think_ks = _ks(real_think, markov_think)
     length_ks = _ks(real_lengths.astype(float), np.array([len(s) for s in markov], dtype=float))
-    real_mix = _mix([list(g) for _, g in requests.groupby("session_id")["endpoint"]])
+    counts = requests["endpoint"].value_counts()
+    real_mix = {str(k): int(n) / len(requests) for k, n in counts.items()}
 
     def ok(value: float | None, threshold: float) -> bool:
         return value is None or value <= threshold
