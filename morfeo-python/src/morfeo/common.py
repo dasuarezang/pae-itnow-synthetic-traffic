@@ -106,8 +106,10 @@ def write_requests_csv(df: pd.DataFrame, path: str | Path) -> Path:
         raise ValueError(f"faltan columnas en requests: {missing}")
     out = df.loc[:, list(REQUESTS_COLUMNS)].copy()
     for col in ("ts_start", "ts_end"):
-        ts = pd.to_datetime(out[col], utc=True)
-        out[col] = ts.dt.strftime(_TS_FORMAT)
+        # numpy formatea en C; strftime de pandas es unas 20 veces más lento
+        ts = pd.to_datetime(out[col], utc=True).dt.tz_convert("UTC").dt.tz_localize(None).dt.as_unit("ns")
+        text = np.datetime_as_string(ts.to_numpy(dtype="datetime64[us]"), unit="us")
+        out[col] = np.char.add(text.astype(str), "Z")
     out["matched"] = out["matched"].map(lambda v: "true" if bool(v) else "false")
     out["seq"] = out["seq"].astype("int64")
     out["status"] = out["status"].astype("int64")
