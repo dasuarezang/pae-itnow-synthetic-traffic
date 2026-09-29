@@ -141,7 +141,7 @@ def train(
     states = state_list(req["endpoint"])
     think = _think_times(req, min_state_samples)
     bounds = session_bounds(req)
-    lengths = req.groupby("session_id").size().to_numpy()
+    lengths = build_dist(req.groupby("session_id").size().to_numpy())
     curve, concurrent = hourly_profile(req, timezone)
     endpoints = _endpoints(req)
     return {
@@ -163,7 +163,7 @@ def train(
         "transition_counts": as_counts_json(counts),
         "think_time_ms": think,
         "session_length": {
-            "requests": build_dist(lengths),
+            "requests": lengths,
             "duration_s": build_dist(bounds["duration_s"].to_numpy()),
         },
         "hourly_curve": curve,
@@ -171,7 +171,7 @@ def train(
         "baseline": {
             "endpoint_mix": {e: v["share"] for e, v in endpoints.items()},
             "think_time_ms": think["global"],
-            "session_length_requests": build_dist(lengths),
+            "session_length_requests": lengths,
         },
     }
 

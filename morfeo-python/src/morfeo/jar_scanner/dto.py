@@ -18,7 +18,6 @@ from morfeo.jar_scanner.classfile import (
     Annotation,
     ClassFile,
     ClassFormatError,
-    EnumConst,
 )
 from morfeo.jar_scanner.descriptors import (
     OBJECT,
@@ -119,6 +118,17 @@ _VALIDATION_PACKAGES = ("jakarta.validation.constraints.", "javax.validation.con
 _INT_MAX = 2**31 - 1
 
 ClassLoader = Callable[[str], ClassFile | None]
+
+
+def type_bindings(cls: ClassFile, t: JavaType) -> dict[str, JavaType]:
+    """Variables de tipo de ``cls`` ligadas a los argumentos de ``t`` (``Page<T>`` con ``Page<Owner>``)."""
+    if not cls.signature or not t.args:
+        return {}
+    try:
+        params = parse_class_signature(cls.signature).type_parameters
+    except SignatureError:
+        return {}
+    return {p.name: a for p, a in zip(params, t.args)}
 
 
 def is_simple(t: JavaType, load: ClassLoader) -> bool:
@@ -317,15 +327,6 @@ class SchemaBuilder:
                 values.append(_json_name(f.annotations) or f.name)
         return values
 
-    def _bindings(self, cls: ClassFile, t: JavaType) -> dict[str, JavaType]:
-        if not cls.signature or not t.args:
-            return {}
-        try:
-            params = parse_class_signature(cls.signature).type_parameters
-        except SignatureError:
-            return {}
-        return {p.name: a for p, a in zip(params, t.args)}
-
     def _hierarchy(self, cls: ClassFile, t: JavaType) -> list[tuple[ClassFile, dict[str, JavaType]]]:
         """La clase y sus superclases del jar, de la más general a la más concreta."""
         chain: list[tuple[ClassFile, dict[str, JavaType]]] = []
@@ -334,7 +335,7 @@ class SchemaBuilder:
         seen: set[str] = set()
         while current is not None and current.this_class not in seen:
             seen.add(current.this_class)
-            bindings = self._bindings(current, current_type)
+            bindings = type_bindings(current, current_type)
             chain.append((current, bindings))
             if not current.super_class or current.super_class == "java/lang/Object":
                 break
@@ -361,15 +362,15 @@ class SchemaBuilder:
             if ann is not None:
                 ignored.update(as_strings(annotation_value(ann, "value")))
         for c, bindings in chain:
-            for name, jtype, annotations in self._members(c, bindings):
+            for name, jtype, member_annotations in self._members(c, bindings):
                 getter = self._getter_annotations(c, name)
-                if _is_ignored(annotations) or _is_ignored(getter):
+                if _is_ignored(member_annotations) or _is_ignored(getter):
                     continue
-                json_name = _json_name(annotations) or _json_name(getter) or name
+                json_name = _json_name(member_annotations) or _json_name(getter) or name
                 if name in ignored or json_name in ignored:
                     continue
                 schema = self._schema(jtype, stack, depth)
-                constraints, is_required = validation_constraints(annotations)
+                constraints, is_required = validation_constraints(member_annotations)
                 if constraints:
                     schema = {**schema, "constraints": {**schema.get("constraints", {}), **constraints}}
                 props[json_name] = schema
