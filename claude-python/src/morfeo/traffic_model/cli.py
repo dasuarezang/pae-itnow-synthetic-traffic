@@ -66,13 +66,20 @@ def add_validate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-o", "--out", type=Path, default=Path("validation.json"), help="salida (validation.json)")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"semilla ({DEFAULT_SEED})")
     parser.add_argument("--synthetic-sessions", type=int, default=None, help="sesiones sintéticas (tantas como reales)")
+    parser.add_argument(
+        "--keep-unmatched", action="store_true", help="conservar las rutas que no casan con ningún endpoint del jar"
+    )
 
 
 def run_validate(args: argparse.Namespace) -> int:
     try:
-        report = validate(
-            load_profile(args.profile), read_requests_csv(args.requests), n_sessions=args.synthetic_sessions, seed=args.seed
-        )
+        # mismo filtro que morfeo train, para comparar el modelo con los mismos datos que vio
+        requests = read_requests_csv(args.requests)
+        if not args.keep_unmatched:
+            requests, dropped = only_matched(requests)
+            if dropped:
+                print(f"Se excluyen {dropped} peticiones a rutas sin endpoint en el jar (usa --keep-unmatched para conservarlas)")
+        report = validate(load_profile(args.profile), requests, n_sessions=args.synthetic_sessions, seed=args.seed)
     except (OSError, ValueError) as exc:
         print(f"morfeo validate: {exc}", file=sys.stderr)
         return 1

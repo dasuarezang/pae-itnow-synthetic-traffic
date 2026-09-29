@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 import pandas as pd
@@ -129,6 +130,10 @@ def train(
     guardan para que la validación y el bloque JMeter sepan cómo se obtuvo.
     """
     _check(requests)
+    try:
+        ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"zona horaria desconocida: {timezone!r} (por ejemplo Europe/Madrid o UTC)") from exc
     if smoothing < 0:
         raise ValueError("smoothing no puede ser negativo")
     req = ordered(requests)

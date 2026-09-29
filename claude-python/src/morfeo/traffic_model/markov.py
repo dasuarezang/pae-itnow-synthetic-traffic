@@ -107,29 +107,38 @@ def _arrays(matrix: Matrix) -> tuple[list[str], np.ndarray]:
 
 
 def sample_sessions(matrix: Matrix, n: int, rng: np.random.Generator, max_length: int = 1000) -> list[list[str]]:
-    """``n`` sesiones sintéticas. Se sortean todas a la vez, paso a paso."""
+    """``n`` sesiones sintéticas. Se sortean todas a la vez, paso a paso.
+
+    En cada paso solo se guardan las sesiones que siguen activas, así la
+    memoria crece con el número de peticiones generadas y no con
+    sesiones por pasos (importa con sesiones muy largas).
+    """
     if n <= 0 or START_STATE not in matrix:
         return []
     states, cum = _arrays(matrix)
     end = len(states) - 1
+    active = np.arange(n, dtype=np.int64)
     current = np.zeros(n, dtype=np.int64)
-    steps: list[np.ndarray] = []
+    owners: list[np.ndarray] = []
+    visited: list[np.ndarray] = []
     for _ in range(max_length):
-        active = current != end
-        if not active.any():
+        if active.size == 0:
             break
-        u = rng.random(n)
-        nxt = (cum[current] < u[:, None]).sum(axis=1)
-        nxt = np.minimum(nxt, end)
-        current = np.where(active, nxt, end)
-        steps.append(current.copy())
-    if not steps:
-        return [[] for _ in range(n)]
-    grid = np.stack(steps, axis=1)
-    out = []
-    for row in grid:
-        stop = np.flatnonzero(row == end)
-        out.append([states[i] for i in row[: stop[0] if stop.size else row.size]])
+        u = rng.random(active.size)
+        nxt = np.minimum((cum[current] < u[:, None]).sum(axis=1), end)
+        alive = nxt != end
+        active, current = active[alive], nxt[alive]
+        owners.append(active)
+        visited.append(current)
+    out: list[list[str]] = [[] for _ in range(n)]
+    if owners:
+        who = np.concatenate(owners)
+        what = np.concatenate(visited)
+        order = np.argsort(who, kind="stable")  # estable: conserva el orden de los pasos
+        who, what = who[order], what[order]
+        bounds = np.flatnonzero(np.diff(who)) + 1
+        for chunk_who, chunk_what in zip(np.split(who, bounds), np.split(what, bounds)):
+            out[int(chunk_who[0])] = [states[i] for i in chunk_what]
     return out
 
 

@@ -32,6 +32,9 @@ public class ShopApp {
         });
         app.put("/api/orders/{id}", ctx -> handleUpdate(ctx));
         app.delete("/api/orders/{id}", new DeleteHandler());
+        // ruta construida en tiempo de ejecución: el escáner la omite con un aviso
+        String base = args.length > 0 ? args[0] : "/api/v2";
+        app.get(base + "/stock", ctx -> ctx.result("0"));
         app.start(8080);
     }
 

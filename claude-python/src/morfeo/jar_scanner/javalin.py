@@ -15,8 +15,9 @@ clases de la aplicación buscando ese patrón, sin simular la pila:
   ``ctx.queryParam("x")``, ``ctx.header("x")``, ``ctx.formParam("x")`` y
   ``ctx.cookie("x")``.
 
-Limitaciones: rutas construidas en tiempo de ejecución (concatenaciones,
-variables no constantes) y handlers guardados en campos no se detectan.
+Las rutas construidas en tiempo de ejecución (concatenaciones, variables no
+constantes) no se pueden leer: se omiten con un aviso. Los handlers guardados
+en campos no se identifican; la ruta sale sin parámetros y con una nota.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ _CONTEXT_PACKAGE = "io/javalin/http/"
 _CONTEXT_ARG = "Lio/javalin/http/Context;"
 _HANDLE = ("handle", "(Lio/javalin/http/Context;)V")
 _LAMBDA_FACTORY = "java/lang/invoke/LambdaMetafactory"
+_CONCAT_FACTORY = "java/lang/invoke/StringConcatFactory"
 _MAX_DEPTH = 3
 
 _BODY_CALLS = {"bodyAsClass", "bodyValidator", "bodyStreamAsClass"}
@@ -128,6 +130,16 @@ class JavalinScanner:
             return None
         return _Target(impl.ref.owner, impl.ref.name, impl.ref.descriptor)
 
+    def _is_concat(self, cls: ClassFile, index: int) -> bool:
+        """``invokedynamic`` de una concatenación de texto (``base + "/x"``)."""
+        try:
+            dyn = cls.constant_pool.dynamic(index)
+        except ClassFormatError:
+            return False
+        if dyn.bootstrap_index >= len(cls.bootstrap_methods):
+            return False
+        return cls.bootstrap_methods[dyn.bootstrap_index].method.ref.owner == _CONCAT_FACTORY
+
     def _group_lambdas(self) -> set[tuple[str, str, str]]:
         """Lambdas pasados a ``ApiBuilder.path``: se recorren con el prefijo, no sueltos."""
         found: set[tuple[str, str, str]] = set()
@@ -148,16 +160,19 @@ class JavalinScanner:
         last_text: str | None = None
         last_target: _Target | None = None
         last_new: str | None = None
+        dynamic_text = False
         for ins in self._instructions(cls, m):
             op = ins.opcode
             if op in (LDC, LDC_W):
                 value = cp.value(ins.operands[0])
                 if isinstance(value, str):
-                    last_text = value
+                    last_text, dynamic_text = value, False
             elif op == INVOKEDYNAMIC:
                 target = self._lambda_target(cls, ins.operands[0])
                 if target is not None:
                     last_target = target
+                elif self._is_concat(cls, ins.operands[0]):
+                    last_text, dynamic_text = None, True  # el texto anterior es solo una parte
             elif op == NEW:
                 last_new = cp.class_name(ins.operands[0])
             elif op == INVOKESPECIAL:
@@ -184,13 +199,16 @@ class JavalinScanner:
                 with_path = ref.descriptor.startswith(_WITH_PATH)
                 if not with_path and not ref.descriptor.startswith(_WITHOUT_PATH):
                     continue
-                if with_path and last_text is None:
-                    self.warnings.append(f"{cls.name}.{m.name}: ruta Javalin no constante, no se puede leer")
-                    last_target = None
+                if with_path and (last_text is None or dynamic_text):
+                    self.warnings.append(
+                        f"{cls.name}.{m.name}: ruta Javalin {ref.name.upper()} construida en tiempo de ejecución; "
+                        "no se incluye (usa una constante de texto)"
+                    )
+                    last_text, last_target, dynamic_text = None, None, False
                     continue
                 path = join_paths(prefix, javalin_to_template(last_text or "")) if with_path else (prefix or "/")
                 out.append(self._endpoint(ref.name.upper(), path, cls, m, last_target))
-                last_text, last_target = None, None
+                last_text, last_target, dynamic_text = None, None, False
 
     # -- análisis del handler -------------------------------------------------
 

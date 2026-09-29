@@ -97,3 +97,37 @@ def test_performance_100k_requests(tm: SimpleNamespace) -> None:
     profile = train(df)
     validate(profile, df)
     assert time.perf_counter() - t0 < 15
+
+
+def test_long_sessions_are_sampled_correctly() -> None:
+    # cadena con sesiones largas (media 200 peticiones); antes guardaba una tabla sesiones x pasos
+    m = {"START": {"A": 1.0}, "A": {"A": 0.995, "END": 0.005}}
+    seqs = sample_sessions(m, 3000, np.random.default_rng(0), max_length=5000)
+    lengths = np.array([len(s) for s in seqs])
+    assert lengths.min() >= 1 and lengths.mean() == pytest.approx(200, rel=0.1)
+    assert sample_sessions(m, 3000, np.random.default_rng(0), max_length=5000) == seqs
+
+
+def test_invalid_timezone_is_a_clear_error(requests_df: pd.DataFrame, tmp_path: Path,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(ValueError, match="zona horaria desconocida"):
+        train(requests_df, timezone="Marte/Base")
+    csv = write_requests_csv(requests_df, tmp_path / "requests.csv")
+    assert main(["train", str(csv), "-o", str(tmp_path / "p.json"), "--tz", "Marte/Base"]) == 1
+    assert "zona horaria desconocida" in capsys.readouterr().err
+
+
+def test_cli_validate_excludes_unmatched_like_train(requests_df: pd.DataFrame, tmp_path: Path,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    noisy = requests_df.copy()
+    noisy.loc[noisy.index[:40], ["endpoint", "path", "matched"]] = ["GET /wp-login.php", "/wp-login.php", False]
+    csv = write_requests_csv(noisy, tmp_path / "requests.csv")
+    assert main(["train", str(csv), "-o", str(tmp_path / "profile.json"), "--no-validate"]) == 0
+    capsys.readouterr()
+    assert main(["validate", str(tmp_path / "profile.json"), str(csv), "-o", str(tmp_path / "v.json")]) == 0
+    assert "Se excluyen 40 peticiones" in capsys.readouterr().out
+    filtered = read_json(tmp_path / "v.json")["transition_diff"]["markov"]["max_abs"]
+    assert main(["validate", str(tmp_path / "profile.json"), str(csv), "-o", str(tmp_path / "k.json"),
+                 "--keep-unmatched"]) == 0
+    kept = read_json(tmp_path / "k.json")["transition_diff"]["markov"]["max_abs"]
+    assert filtered < 0.2 < kept  # sin filtro aparecen estados que el modelo no conoce
