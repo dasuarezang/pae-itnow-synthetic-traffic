@@ -1,0 +1,20 @@
+# Traspaso al bloque JMeter
+
+El plan `.jmx` lo construye otro equipo. Este bloque entrega `endpoints.json` y
+`profile.json` (formato completo en `contracts.md`). Esta nota resume qué campo
+sirve para cada parte del plan. Son sugerencias: la implementación la decide el
+bloque JMeter.
+
+| Parte del plan | Campo de entrada | Notas |
+|---|---|---|
+| HTTP Request por endpoint | `endpoints.json`: `method`, `path`, `params`, `body.example`, `consumes` | `path` ya incluye `context_path`. Las variables `{id}` se sustituyen por valores de un CSV Data Set o por funciones de JMeter |
+| Datos de prueba (IDs de cliente) | `requests.csv`: columna `client_id` | Los logs no guardan cuerpos ni valores de parámetros; el `example` del body es un valor de referencia, no datos reales |
+| Orden de peticiones en la sesión | `profile.json`: `transition_matrix` con `START` y `END` | Cada fila suma 1. Si se usa un modelo sin memoria, `baseline.endpoint_mix` da el peso de cada endpoint |
+| Tiempo de espera entre peticiones | `think_time_ms.by_state[estado anterior]`, si no `think_time_ms.global` | `quantiles` (101 valores) permite muestrear la distribución empírica; `lognormal` da una alternativa paramétrica |
+| Usuarios, ramp-up y duración | `concurrent_users.peak_recommended`, `hourly_curve.hours[].concurrent_users.recommended` | Valores por defecto para `${__P(users,…)}` |
+| Curva de carga por hora | `hourly_curve.hours[].sessions_per_hour` y `rps` | Hora local en `hourly_curve.timezone` |
+| Errores esperados | `endpoints[id].error_rate` | Sirve para decidir qué respuestas no cuentan como fallo del sistema |
+
+Los estados con `matched: false` son rutas de los logs que no casan con ningún
+endpoint del jar (por ejemplo, 404 a rutas inexistentes). Conviene decidir en
+el bloque JMeter si se reproducen o se descartan.
