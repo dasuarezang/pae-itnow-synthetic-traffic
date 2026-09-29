@@ -73,7 +73,7 @@ def _run_generate(args: argparse.Namespace) -> int:
     from morfeo.common import write_json
     from morfeo.jar_scanner import scan_jar, write_endpoints
     from morfeo.log_analyzer import analyze, load_parser_config, read_logs, write_analysis
-    from morfeo.traffic_model import format_report, split_holdout, train, validate
+    from morfeo.traffic_model import format_report, only_matched, split_holdout, train, validate
 
     out: Path = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -92,10 +92,11 @@ def _run_generate(args: argparse.Namespace) -> int:
         f"{totals['unmatched_requests']} sin endpoint, en {paths['analysis']}"
     )
 
-    train_df, test_df = split_holdout(result.requests, args.holdout)
-    profile = train(train_df, seed=args.seed, timezone=args.tz, holdout=args.holdout)
+    requests, dropped = only_matched(result.requests)
+    train_df, test_df = split_holdout(requests, args.holdout)
+    profile = train(train_df, seed=args.seed, timezone=args.tz, holdout=args.holdout, excluded_unmatched=dropped)
     write_json(out / "profile.json", profile)
-    print(f"train: {len(profile['states']) - 2} estados en {out / 'profile.json'}")
+    print(f"train: {len(profile['states']) - 2} endpoints ({dropped} peticiones sin endpoint excluidas) en {out / 'profile.json'}")
 
     report = validate(profile, test_df, seed=args.seed)
     write_json(out / "validation.json", report)
