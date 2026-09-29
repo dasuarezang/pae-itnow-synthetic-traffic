@@ -169,7 +169,7 @@ máximo 20 elementos.
   "schema_version": 1,
   "generator": "morfeo.traffic_model",
   "seed": 42,
-  "input": {"requests": 0, "sessions": 0, "timezone": "UTC", "holdout": 0.0, "smoothing": 0.0, "min_state_samples": 30},
+  "input": {"requests": 0, "sessions": 0, "timezone": "UTC", "holdout": 0.0, "smoothing": 0.0, "min_state_samples": 30, "excluded_unmatched_requests": 0},
   "states": ["START", "GET /api/saldo/{id}", "…", "END"],
   "endpoints": {"GET /api/saldo/{id}": {"method": "GET", "path": "/api/saldo/{id}", "matched": true, "count": 0, "share": 0, "error_rate": 0, "latency_ms": {"p50": 0, "p95": 0}}},
   "transition_matrix": {"START": {"GET /api/saldo/{id}": 1.0}},
@@ -182,7 +182,11 @@ máximo 20 elementos.
 }
 ```
 
-- `states`: `START`, los endpoints ordenados alfabéticamente, `END`.
+- `states`: `START`, los endpoints ordenados alfabéticamente, `END`. Por
+  defecto `morfeo train` y `morfeo generate` excluyen antes las peticiones con
+  `matched = false` (404 a rutas inexistentes, bots) y recalculan `seq` y
+  `think_time_ms` de las sesiones afectadas; el número va en
+  `input.excluded_unmatched_requests`. `--keep-unmatched` las conserva.
 - `transition_matrix[a][b]`: probabilidad de ir de `a` a `b`. Filas para todos
   los estados salvo `END`; columnas para todos salvo `START`. Cada fila suma 1
   (tolerancia 1e-9). Las entradas a 0 se omiten.
@@ -196,7 +200,9 @@ máximo 20 elementos.
   con `concurrent_users = {"little","observed_mean","observed_p95","observed_max","recommended"}`.
   Las medias son por día observado. `little` es la ley de Little
   (llegadas de sesiones por segundo por duración media de sesión).
-  `observed_*` salen de muestrear cada minuto las sesiones activas.
+  `observed_*` salen de contar cada segundo las sesiones activas en ese
+  instante (el paso crece en logs muy largos, con un máximo de 5 millones de
+  instantes).
   `recommended = max(1, ceil(observed_p95))` si la hora tiene tráfico, 0 si no.
 - `baseline`: modelo sin memoria (endpoints independientes con la mezcla
   observada), que sirve de referencia para medir lo que aporta la cadena de
