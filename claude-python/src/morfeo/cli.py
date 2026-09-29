@@ -42,6 +42,14 @@ def _lazy(module: str, func: str) -> Callable[..., object]:
     return call
 
 
+def _unavailable(name: str, module: str) -> Callable[[argparse.Namespace], int]:
+    def run(args: argparse.Namespace) -> int:
+        print(f"morfeo {name}: el módulo {module} todavía no está implementado", file=sys.stderr)
+        return 3
+
+    return run
+
+
 def _add_generate(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     p = sub.add_parser(
         "generate",
@@ -100,6 +108,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"morfeo {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="<subcomando>")
     for name, module, add_fn, run_fn, help_text in _SUBCOMMANDS:
+        try:
+            importlib.import_module(module)
+        except ModuleNotFoundError as exc:
+            if not module.startswith(exc.name or "\0"):
+                raise  # falta una dependencia real, no el módulo
+            # módulo todavía no implementado: el resto de subcomandos sigue funcionando
+            p = sub.add_parser(name, help=f"{help_text} (no disponible)", add_help=False)
+            p.add_argument("rest", nargs=argparse.REMAINDER)
+            p.set_defaults(_run=_unavailable(name, module))
+            continue
         p = sub.add_parser(name, help=help_text, description=help_text)
         _lazy(module, add_fn)(p)
         p.set_defaults(_run=_lazy(module, run_fn))

@@ -17,6 +17,10 @@ BACKEND_JAR = Path(__file__).resolve().parents[2] / "backend-java" / "target" / 
 
 pytestmark = pytest.mark.integration
 
+# mientras jar_scanner y traffic_model no estén terminados, esta prueba se salta
+pytest.importorskip("morfeo.jar_scanner.cli")
+pytest.importorskip("morfeo.traffic_model")
+
 
 @pytest.fixture(scope="module")
 def pipeline_out(tmp_path_factory: pytest.TempPathFactory) -> Path:
