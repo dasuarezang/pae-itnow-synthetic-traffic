@@ -83,10 +83,7 @@ def _is_log_name(name: str) -> bool:
     return any(fnmatch(lower, pattern) for pattern in LOG_PATTERNS)
 
 
-def _read_lines(path: Path) -> list[str]:
-    raw = path.read_bytes()
-    if path.name.lower().endswith(".gz"):
-        raw = gzip.decompress(raw)
+def _decode(raw: bytes) -> list[str]:
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -97,6 +94,26 @@ def _read_lines(path: Path) -> list[str]:
     if lines and lines[-1] == "":
         lines.pop()
     return lines
+
+
+def _read_lines(path: Path) -> list[str]:
+    raw = path.read_bytes()
+    if path.name.lower().endswith(".gz"):
+        raw = gzip.decompress(raw)
+    return _decode(raw)
+
+
+HEAD_BYTES = 256 * 1024
+
+
+def _head_lines(path: Path) -> list[str]:
+    """Primeras líneas completas del fichero, leyendo solo su principio (para detectar el formato)."""
+    opener = gzip.open if path.name.lower().endswith(".gz") else open
+    with opener(path, "rb") as fh:
+        raw = fh.read(HEAD_BYTES + 1)
+    if len(raw) > HEAD_BYTES:
+        raw = raw[: raw.rfind(b"\n", 0, HEAD_BYTES) + 1] or raw[:HEAD_BYTES]  # sin la línea cortada
+    return _decode(raw)
 
 
 DETECT_LINES = 20
@@ -112,7 +129,7 @@ def first_line(files: Sequence[Path]) -> str:
 def _first_lines(files: Sequence[Path], n: int) -> list[str]:
     out: list[str] = []
     for f in files:
-        for line in _read_lines(f):
+        for line in _head_lines(f):
             if line.strip():
                 out.append(line)
                 if len(out) == n:

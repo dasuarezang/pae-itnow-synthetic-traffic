@@ -140,3 +140,16 @@ def test_pipe_path_with_spaces(tmp_path: Path) -> None:
     log = tmp_path / "s.log"
     log.write_text("2026-09-28T10:00:00Z | GET | /a/b c | 200 | 1 | u\n")
     assert read_logs([log], load_parser_config("auto"))["path_raw"].tolist() == ["/a/b c"]
+
+
+def test_detection_reads_only_the_head(tmp_path: Path) -> None:
+    from morfeo.log_analyzer import parsers
+
+    line = "2026-09-28T10:00:00Z | GET | /api/saldo/user_001 | 200 | 1 | josé\n"
+    n = parsers.HEAD_BYTES // len(line.encode()) + 50  # el bloque leído corta una línea por la mitad
+    log = tmp_path / "grande.log"
+    log.write_text(line * n, encoding="utf-8")
+    head = parsers._head_lines(log)
+    assert 0 < len(head) < n and head[-1] == line.rstrip("\n")  # sin la línea cortada
+    df = read_logs([log], load_parser_config("auto"))
+    assert len(df) == n and (df["client_id"] == "josé").all()
