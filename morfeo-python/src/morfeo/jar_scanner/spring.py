@@ -14,10 +14,12 @@ Reglas principales:
 
 from __future__ import annotations
 
+import fnmatch
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
 from morfeo.jar_scanner.appconfig import AppConfig
+from morfeo.jar_scanner.bytecode import INVOKEVIRTUAL, LDC, LDC_W, BytecodeError, iter_instructions
 from morfeo.jar_scanner.classfile import (
     ACC_ABSTRACT,
     ACC_BRIDGE,
@@ -97,6 +99,9 @@ for _pkg in ("jakarta", "javax"):
         }
     )
 
+INIT_BINDER = WEB + "InitBinder"
+_BINDER_OWNERS = {"org/springframework/web/bind/WebDataBinder", "org/springframework/validation/DataBinder"}
+
 _VALID = {
     "jakarta.validation.Valid",
     "javax.validation.Valid",
@@ -160,6 +165,50 @@ def _param_count(m: MemberInfo) -> int:
 
 
 @dataclass
+class BinderRules:
+    """Campos que un ``@InitBinder`` permite o prohíbe enlazar (patrones con ``*``)."""
+
+    allowed: list[str] = field(default_factory=list)
+    disallowed: list[str] = field(default_factory=list)
+
+    def accepts(self, name: str) -> bool:
+        if any(fnmatch.fnmatchcase(name, p) for p in self.disallowed):
+            return False
+        return not self.allowed or any(fnmatch.fnmatchcase(name, p) for p in self.allowed)
+
+
+def binder_rules(classes: Iterable[ClassFile]) -> BinderRules:
+    """Lee las llamadas a ``setAllowedFields`` y ``setDisallowedFields`` de los ``@InitBinder``.
+
+    Los nombres son los textos constantes cargados antes de cada llamada. Un
+    ``@InitBinder("owner")`` limitado a un atributo se aplica a todos (aproximación).
+    """
+    rules = BinderRules()
+    for cls in classes:
+        for m in cls.methods:
+            if m.code is None or not any(a.type_name == INIT_BINDER for a in m.annotations):
+                continue
+            texts: list[str] = []
+            try:
+                instructions = list(iter_instructions(m.code.code))
+            except BytecodeError:
+                continue
+            for ins in instructions:
+                if ins.opcode in (LDC, LDC_W):
+                    value = cls.constant_pool.value(ins.operands[0])
+                    if isinstance(value, str):
+                        texts.append(value)
+                elif ins.opcode == INVOKEVIRTUAL:
+                    ref = cls.constant_pool.member_ref(ins.operands[0])
+                    if ref.owner in _BINDER_OWNERS and ref.name == "setDisallowedFields":
+                        rules.disallowed.extend(texts)
+                    elif ref.owner in _BINDER_OWNERS and ref.name == "setAllowedFields":
+                        rules.allowed.extend(texts)
+                    texts = []
+    return rules
+
+
+@dataclass
 class _Declaration:
     cls: ClassFile
     method: MemberInfo
@@ -181,6 +230,7 @@ class SpringScanner:
         self.config = config
         self.warnings = warnings
         self._controller_cache: dict[str, bool] = {}
+        self._binder = BinderRules()
 
     # -- detección ----------------------------------------------------------
 
@@ -281,6 +331,7 @@ class SpringScanner:
         # mismo descriptor; si no hay (los genéricos cambian el descriptor), a la
         # única con el mismo nombre y número de parámetros. Así dos métodos
         # sobrecargados de la misma clase no se mezclan.
+        self._binder = binder_rules([cls] + [a for a, _ in ancestors])
         groups: list[list[_Declaration]] = []
         by_descriptor: dict[tuple[str, str], list[_Declaration]] = {}
         for c, bindings in [(cls, {})] + ancestors:
@@ -515,12 +566,15 @@ class SpringScanner:
         ``@Validated``; sin ellas Spring no aplica las restricciones. Las
         colecciones de objetos se omiten: un formulario no las envía como un
         campo simple. Los objetos sueltos se mantienen porque un Formatter o
-        Converter puede crearlos desde texto (PetType en PetClinic).
+        Converter puede crearlos desde texto (PetType en PetClinic). Los campos
+        que un ``@InitBinder`` prohíbe (``setDisallowedFields("id")``) se omiten.
         """
         schema = self.schemas.schema(t)
         location = "query" if e.method in _BODYLESS else "form"
         required = set(schema.get("required", [])) if validated else set()
         for name, prop in schema.get("properties", {}).items():
+            if not self._binder.accepts(name):
+                continue  # @InitBinder lo prohíbe: Spring no lo enlaza
             if prop.get("type") == "array" and prop.get("items", {}).get("type") in ("object", "array"):
                 continue
             e.add_param(Param(name, location, prop.get("java_type", "java.lang.Object"), prop, name in required))
