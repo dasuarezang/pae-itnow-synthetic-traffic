@@ -179,7 +179,11 @@ class JarArchive:
             if selected(name)
         ]
         for jar in self._matching_libs(include_lib or ()):
-            nested = self._nested(jar)
+            try:
+                nested = self._nested(jar)
+            except zipfile.BadZipFile:
+                warnings.append(f"jar anidado ilegible, se ignora: {jar}")
+                continue
             lib_name = jar.rsplit("/", 1)[-1]
             for name, entry in sorted(_class_entries(nested.namelist(), "").items()):
                 if selected(name) and name not in self._classes:

@@ -33,6 +33,7 @@ import pandas as pd
 from morfeo.log_analyzer.config import (
     AUTO,
     EPOCH_FORMATS,
+    detect_format,
     IGNORED_COLUMN,
     LATENCY_UNITS,
     ParserConfig,
@@ -86,27 +87,57 @@ def _read_lines(path: Path) -> list[str]:
     raw = path.read_bytes()
     if path.name.lower().endswith(".gz"):
         raw = gzip.decompress(raw)
-    text = raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # logs escritos en Windows con la codificación del sistema (José, año, €)
+        text = raw.decode("cp1252", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     return lines
 
 
+DETECT_LINES = 20
+
+
 def first_line(files: Sequence[Path]) -> str:
     """Primera línea no vacía del primer fichero que tenga alguna."""
-    for f in files:
-        for line in _read_lines(f):
-            if line.strip():
-                return line
+    for line in _first_lines(files, 1):
+        return line
     raise ValueError("los ficheros de log están vacíos")
 
 
+def _first_lines(files: Sequence[Path], n: int) -> list[str]:
+    out: list[str] = []
+    for f in files:
+        for line in _read_lines(f):
+            if line.strip():
+                out.append(line)
+                if len(out) == n:
+                    return out
+    return out
+
+
 def resolve_config(config: ParserConfig, paths: Sequence[str | Path] | str | Path) -> ParserConfig:
-    """Resuelve ``format="auto"`` mirando la primera línea no vacía del primer fichero."""
+    """Resuelve ``format="auto"`` con la primera de las 20 primeras líneas que se reconozca.
+
+    Mirar varias líneas evita fallar por una primera línea atípica, como una
+    petición inválida de Nginx (``"-" 400``) o una cabecera.
+    """
     if config.format != AUTO:
         return config
-    return resolve_auto(config, first_line(collect_files(paths)))
+    lines = _first_lines(collect_files(paths), DETECT_LINES)
+    if not lines:
+        raise ValueError("los ficheros de log están vacíos")
+    for line in lines:
+        try:
+            detect_format(line)
+        except ValueError:
+            continue
+        return resolve_auto(config, line)
+    return resolve_auto(config, lines[0])  # da el error con la primera línea
 
 
 def read_logs(paths: Sequence[str | Path] | str | Path, config: ParserConfig) -> pd.DataFrame:
@@ -116,7 +147,7 @@ def read_logs(paths: Sequence[str | Path] | str | Path, config: ParserConfig) ->
     descartadas quedan en ``df.attrs["morfeo_log"]`` para ``analyze``.
     """
     files = collect_files(paths)
-    config = resolve_auto(config, first_line(files)) if config.format == AUTO else config
+    config = resolve_config(config, files)
     config.validate()
 
     chunks: list[list[str]] = []

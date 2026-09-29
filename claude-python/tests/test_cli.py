@@ -25,3 +25,10 @@ def test_generate_reports_missing_logs(tmp_path: Path, capsys: pytest.CaptureFix
         pytest.skip("no está el jar del backend")
     assert main(["generate", "--jar", str(jar), "--logs", str(tmp_path / "no-existe"), "--out-dir", str(tmp_path)]) == 1
     assert capsys.readouterr().err.startswith("morfeo generate:")
+
+
+def test_generate_checks_holdout_before_working(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "out"
+    assert main(["generate", "--jar", "x.jar", "--logs", "x.log", "--out-dir", str(out), "--holdout", "1"]) == 1
+    assert "--holdout" in capsys.readouterr().err
+    assert not (out / "endpoints.json").exists()

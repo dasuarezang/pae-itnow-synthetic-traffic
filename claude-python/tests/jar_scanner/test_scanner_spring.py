@@ -217,3 +217,16 @@ def test_deterministic_output(jars: Any, tmp_path: Any) -> None:
     b = write_endpoints(scan_jar(jars.spring_boot), tmp_path / "b.json")
     assert a.read_bytes() == b.read_bytes()
     assert str(tmp_path) not in a.read_text()
+
+
+def test_corrupt_nested_jar_is_a_warning(jars: Any, tmp_path: Any) -> None:
+    import zipfile
+
+    target = tmp_path / "with-bad-lib.jar"
+    with zipfile.ZipFile(jars.spring_boot) as src, zipfile.ZipFile(target, "w") as dst:
+        for item in src.infolist():
+            dst.writestr(item, src.read(item))
+        dst.writestr("BOOT-INF/lib/roto.jar", b"no es un zip")
+    doc = scan_jar(target, include_lib=["roto.jar"])
+    assert "jar anidado ilegible, se ignora: BOOT-INF/lib/roto.jar" in doc["warnings"]
+    assert {e["id"] for e in doc["endpoints"]} == EXPECTED_IDS

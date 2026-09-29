@@ -78,6 +78,8 @@ def _run_generate(args: argparse.Namespace) -> int:
 
 
 def _generate(args: argparse.Namespace) -> int:
+    if not 0.0 <= args.holdout < 1.0:  # antes de escanear y analizar
+        raise ValueError(f"--holdout debe estar en [0, 1), no {args.holdout}")
     from morfeo.common import write_json
     from morfeo.jar_scanner import scan_jar, write_endpoints
     from morfeo.log_analyzer import analyze, load_parser_config, read_logs, write_analysis

@@ -112,3 +112,31 @@ def test_directory_and_gzip(tmp_path: Path) -> None:
     df = read_logs([tmp_path], load_parser_config("auto"))
     assert len(df) == 12
     assert sorted(df["source_file"].unique()) == ["a.log", "b.log.gz"]
+
+
+def test_windows_encoding_and_line_endings(tmp_path: Path) -> None:
+    log = tmp_path / "win.log"
+    text = "2026-09-28T10:00:00Z | GET | /api/año | 200 | 1 | josé\r\n2026-09-28T10:00:01Z | GET | /b | 200 | 1 | josé\r\n"
+    log.write_bytes(text.encode("cp1252"))
+    df = read_logs([log], load_parser_config("auto"))
+    assert df["client_id"].tolist() == ["josé", "josé"]
+    assert df["path_raw"].iloc[0] == "/api/año"
+
+
+def test_detection_skips_an_atypical_first_line(tmp_path: Path) -> None:
+    log = tmp_path / "nginx.log"
+    log.write_text(
+        '1.1.1.1 - - [28/Sep/2026:12:00:00 +0200] "-" 400 0 "-" "-"\n'
+        '1.1.1.1 - - [28/Sep/2026:12:00:01 +0200] "GET /a HTTP/1.1" 200 5 "-" "-"\n'
+    )
+    cfg = load_parser_config("auto")
+    result = analyze(read_logs([log], cfg), config=cfg)
+    assert result.summary["input"]["format"] == "clf"
+    assert result.summary["totals"]["requests"] == 1
+    assert any("malformadas" in w for w in result.warnings)
+
+
+def test_pipe_path_with_spaces(tmp_path: Path) -> None:
+    log = tmp_path / "s.log"
+    log.write_text("2026-09-28T10:00:00Z | GET | /a/b c | 200 | 1 | u\n")
+    assert read_logs([log], load_parser_config("auto"))["path_raw"].tolist() == ["/a/b c"]
