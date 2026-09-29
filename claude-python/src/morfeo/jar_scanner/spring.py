@@ -38,7 +38,7 @@ from morfeo.jar_scanner.descriptors import (
     parse_method_signature,
     parameter_slots,
 )
-from morfeo.jar_scanner.dto import SchemaBuilder, annotation_value, as_strings, example_value, is_simple
+from morfeo.jar_scanner.dto import SchemaBuilder, annotation_value, as_strings, example_value, is_simple, type_bindings
 from morfeo.jar_scanner.model import FORM_URLENCODED, FRAMEWORK_SPRING, JSON, MULTIPART, Body, Endpoint, Param
 from morfeo.jar_scanner.paths import join_paths
 
@@ -224,7 +224,7 @@ class SpringScanner:
                 sc = self.load(iname)
                 if sc is None:
                     continue
-                b = _bind(sc, st)
+                b = type_bindings(sc, st)
                 out.append((sc, b))
                 visit(sc, b)
 
@@ -524,16 +524,6 @@ class SpringScanner:
             if prop.get("type") == "array" and prop.get("items", {}).get("type") in ("object", "array"):
                 continue
             e.add_param(Param(name, location, prop.get("java_type", "java.lang.Object"), prop, name in required))
-
-
-def _bind(cls: ClassFile, t: JavaType) -> dict[str, JavaType]:
-    if not cls.signature or not t.args:
-        return {}
-    try:
-        params = parse_class_signature(cls.signature).type_parameters
-    except SignatureError:
-        return {}
-    return {p.name: a for p, a in zip(params, t.args)}
 
 
 def _is_map(t: JavaType) -> bool:

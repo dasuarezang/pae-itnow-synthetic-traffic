@@ -37,7 +37,7 @@ from morfeo.jar_scanner.bytecode import (
     BytecodeError,
     iter_instructions,
 )
-from morfeo.jar_scanner.classfile import ClassFile, ClassFormatError, ClassRef, MemberInfo, MethodHandleRef
+from morfeo.jar_scanner.classfile import BootstrapMethod, ClassFile, ClassFormatError, ClassRef, MemberInfo, MethodHandleRef
 from morfeo.jar_scanner.descriptors import JavaType, SignatureError, parse_field_descriptor
 from morfeo.jar_scanner.dto import SchemaBuilder, example_value
 from morfeo.jar_scanner.model import FRAMEWORK_JAVALIN, JSON, Body, Endpoint, Param
@@ -115,15 +115,20 @@ class JavalinScanner:
             self.warnings.append(f"{cls.name}.{m.name}: bytecode ilegible ({exc})")
             return []
 
-    def _lambda_target(self, cls: ClassFile, index: int) -> _Target | None:
+    @staticmethod
+    def _bootstrap(cls: ClassFile, index: int) -> BootstrapMethod | None:
+        """Método de bootstrap de la instrucción ``invokedynamic`` con índice ``index``."""
         try:
             dyn = cls.constant_pool.dynamic(index)
         except ClassFormatError:
             return None
         if dyn.bootstrap_index >= len(cls.bootstrap_methods):
             return None
-        bsm = cls.bootstrap_methods[dyn.bootstrap_index]
-        if bsm.method.ref.owner != _LAMBDA_FACTORY or len(bsm.arguments) < 2:
+        return cls.bootstrap_methods[dyn.bootstrap_index]
+
+    def _lambda_target(self, cls: ClassFile, index: int) -> _Target | None:
+        bsm = self._bootstrap(cls, index)
+        if bsm is None or bsm.method.ref.owner != _LAMBDA_FACTORY or len(bsm.arguments) < 2:
             return None
         impl = bsm.arguments[1]
         if not isinstance(impl, MethodHandleRef):
@@ -132,13 +137,8 @@ class JavalinScanner:
 
     def _is_concat(self, cls: ClassFile, index: int) -> bool:
         """``invokedynamic`` de una concatenación de texto (``base + "/x"``)."""
-        try:
-            dyn = cls.constant_pool.dynamic(index)
-        except ClassFormatError:
-            return False
-        if dyn.bootstrap_index >= len(cls.bootstrap_methods):
-            return False
-        return cls.bootstrap_methods[dyn.bootstrap_index].method.ref.owner == _CONCAT_FACTORY
+        bsm = self._bootstrap(cls, index)
+        return bsm is not None and bsm.method.ref.owner == _CONCAT_FACTORY
 
     def _group_lambdas(self) -> set[tuple[str, str, str]]:
         """Lambdas pasados a ``ApiBuilder.path``: se recorren con el prefijo, no sueltos."""
