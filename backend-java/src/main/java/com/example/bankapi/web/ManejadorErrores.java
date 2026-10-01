@@ -2,6 +2,8 @@ package com.example.bankapi.web;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
@@ -23,6 +25,9 @@ import java.util.Map;
  * - Cuerpo ausente, JSON mal formado o con tipos incorrectos -> 400.
  * - Errores propios de Spring MVC (ruta inexistente 404, método no permitido 405,
  *   Content-Type no soportado 415...) -> su código.
+ * - Base de datos caída, o sin conexión libre en el pool a tiempo (DB_TIMEOUT_MS)
+ *   -> 503. Es el síntoma de que la cola del DataSource está saturada, y se distingue
+ *   del 500 porque no es un fallo de la aplicación.
  * - Cualquier otra excepción es un fallo nuestro -> 500. El detalle va a la consola,
  *   no a la respuesta.
  */
@@ -39,6 +44,17 @@ public class ManejadorErrores {
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Map<String, Object>> rutaInexistente() {
         return respuesta(HttpStatus.NOT_FOUND, "Ruta no encontrada");
+    }
+
+    /**
+     * DataAccessResourceFailureException incluye CannotGetJdbcConnectionException (pool
+     * agotado o BD inaccesible) y las conexiones cortadas a mitad de consulta.
+     * TransientDataAccessException cubre los fallos temporales (timeouts de consulta...).
+     */
+    @ExceptionHandler({DataAccessResourceFailureException.class, TransientDataAccessException.class})
+    public ResponseEntity<Map<String, Object>> baseDeDatosNoDisponible(Exception e, HttpServletRequest request) {
+        LOG.warn("Base de datos no disponible en {} {}: {}", request.getMethod(), request.getRequestURI(), e.getMessage());
+        return respuesta(HttpStatus.SERVICE_UNAVAILABLE, "Base de datos no disponible");
     }
 
     @ExceptionHandler(Exception.class)

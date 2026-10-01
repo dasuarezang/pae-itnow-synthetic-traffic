@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -35,13 +36,14 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Levanta la aplicación real en un puerto libre, le hace peticiones HTTP y comprueba
- * las respuestas y el trafico.log resultante. Cada test arranca un contexto nuevo
- * (saldos y fichero de log limpios).
+ * Levanta la aplicación real en un puerto libre, contra un PostgreSQL en Docker, le
+ * hace peticiones HTTP y comprueba las respuestas y el trafico.log resultante. Cada
+ * test arranca un contexto nuevo (fichero de log limpio) y deja la tabla como en
+ * db/reset.sql, porque los datos de la BD sobreviven al contexto.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class ApiTest {
+class ApiTest extends PostgresCompartido {
 
     // Formato que espera el log_analyzer de MORFEO (formato "pipe", 7 columnas)
     private static final Pattern LINEA_LOG = Pattern.compile(
@@ -66,10 +68,14 @@ class ApiTest {
     @Autowired
     TrafficLogger logger;
 
+    @Autowired
+    JdbcTemplate jdbc;
+
     private HttpClient http;
 
     @BeforeEach
     void cliente() {
+        resetear(jdbc);
         http = HttpClient.newHttpClient();
     }
 
@@ -116,7 +122,14 @@ class ApiTest {
         assertEquals(201, enviar("/api/usuario/crear", "{\"id\":\"user_004\",\"saldo_inicial\":300}").statusCode());
         assertEquals(409, enviar("/api/usuario/crear", "{\"id\":\"user_004\",\"saldo_inicial\":300}").statusCode());
 
-        assertEquals(0, repositorio.obtener("user_001").getSaldo().compareTo(new BigDecimal("1050.50")));
+        assertEquals(new BigDecimal("1050.50"), repositorio.saldo("user_001").orElseThrow());
+
+        // El usuario creado se puede usar desde ese momento
+        assertEquals("{\"id\":\"user_004\",\"saldo\":300}", get("/api/saldo/user_004").body());
+        assertEquals("{\"id\":\"user_004\",\"saldo\":310.25}",
+                enviar("/api/ingreso", "{\"id\":\"user_004\",\"cantidad\":10.25}").body());
+        assertEquals("{\"error\":\"Fondos insuficientes\",\"id\":\"user_004\",\"saldo_actual\":310.25}",
+                enviar("/api/retirada", "{\"id\":\"user_004\",\"cantidad\":1000}").body());
     }
 
     @Test
@@ -203,6 +216,22 @@ class ApiTest {
     }
 
     @Test
+    void lasMetricasDeLasColasRespondenYNoSeRegistran() throws Exception {
+        get("/api/saldo/user_001"); // abre el pool de conexiones
+        for (String metrica : List.of("hikaricp.connections.pending", "hikaricp.connections.active",
+                "tomcat.threads.busy")) {
+            HttpResponse<String> r = get("/actuator/metrics/" + metrica);
+            assertEquals(200, r.statusCode(), metrica + ": " + r.body());
+            assertTrue(r.body().contains("\"name\":\"" + metrica + "\""), r.body());
+        }
+        assertEquals(200, get("/actuator/health/liveness").statusCode());
+        assertEquals(200, get("/actuator/health/readiness").statusCode());
+
+        List<String> lineas = lineasDelLog();
+        assertEquals(1, lineas.size(), String.join("\n", lineas));
+    }
+
+    @Test
     void retiradasConcurrentesPorHttp() throws Exception {
         // user_002 tiene 500 €: de 1.000 retiradas de 1 € solo pueden salir 500.
         // 32 clientes a la vez: abrir 1.000 conexiones de golpe satura la cola de
@@ -222,7 +251,7 @@ class ApiTest {
 
         assertEquals(500, ok);
         assertEquals(500, sinFondos);
-        assertEquals(0, repositorio.obtener("user_002").getSaldo().compareTo(BigDecimal.ZERO));
+        assertEquals(0, repositorio.saldo("user_002").orElseThrow().compareTo(BigDecimal.ZERO));
         assertEquals(1_000, lineasDelLog().size());
     }
 }

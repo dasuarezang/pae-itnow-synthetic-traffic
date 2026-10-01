@@ -1,0 +1,45 @@
+# Laboratorio local: PostgreSQL + bank-api-stress.
+#
+#   mvn clean package -DskipTests
+#   docker compose up -d --build
+#
+# El log de tráfico queda en ./logs/trafico.log. Las credenciales son solo para
+# este laboratorio local; no son secretos reales.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: banco
+      POSTGRES_USER: banco
+      POSTGRES_PASSWORD: banco
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U banco -d banco"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/banco
+      DB_USER: banco
+      DB_PASSWORD: banco
+      DB_POOL_SIZE: "10"
+      DB_TIMEOUT_MS: "5000"
+      MAX_THREADS: "200"
+      ACCEPT_COUNT: "100"
+      TRAFFIC_LOG: /logs/trafico.log
+    ports:
+      - "7070:7070"
+    volumes:
+      - ./logs:/logs
+
+volumes:
+  pgdata:

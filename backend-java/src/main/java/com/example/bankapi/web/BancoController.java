@@ -2,7 +2,6 @@ package com.example.bankapi.web;
 
 import com.example.bankapi.dto.CrearUsuarioRequest;
 import com.example.bankapi.dto.MovimientoRequest;
-import com.example.bankapi.model.Cuenta;
 import com.example.bankapi.repository.BancoRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,7 +21,8 @@ import java.util.Map;
  * de Python.
  *
  * Los errores de negocio se devuelven aquí con su código. Los de formato (JSON mal
- * formado, ruta o método inexistente) y los inesperados los resuelve ManejadorErrores.
+ * formado, ruta o método inexistente), los de base de datos (503) y los inesperados
+ * los resuelve ManejadorErrores.
  */
 @RestController
 public class BancoController {
@@ -36,11 +36,9 @@ public class BancoController {
     /** GET /api/saldo/{id} -> devuelve el saldo actual. 404 si no existe. */
     @GetMapping("/api/saldo/{id}")
     public ResponseEntity<Map<String, Object>> saldo(@PathVariable String id) {
-        Cuenta cuenta = repositorio.obtener(id);
-        if (cuenta == null) {
-            return error(HttpStatus.NOT_FOUND, "Cliente no encontrado", "id", id);
-        }
-        return ResponseEntity.ok(respuestaSaldo(cuenta));
+        return repositorio.saldo(id)
+                .map(saldo -> ResponseEntity.ok(respuestaSaldo(id, saldo)))
+                .orElseGet(() -> error(HttpStatus.NOT_FOUND, "Cliente no encontrado", "id", id));
     }
 
     /** POST /api/ingreso -> {"id": "...", "cantidad": X} */
@@ -50,12 +48,9 @@ public class BancoController {
         if (invalida != null) {
             return invalida;
         }
-        Cuenta cuenta = repositorio.obtener(req.getId());
-        if (cuenta == null) {
-            return error(HttpStatus.NOT_FOUND, "Cliente no encontrado", "id", req.getId());
-        }
-        cuenta.ingresar(req.getCantidad());
-        return ResponseEntity.ok(respuestaSaldo(cuenta));
+        return repositorio.ingresar(req.getId(), req.getCantidad())
+                .map(saldo -> ResponseEntity.ok(respuestaSaldo(req.getId(), saldo)))
+                .orElseGet(() -> error(HttpStatus.NOT_FOUND, "Cliente no encontrado", "id", req.getId()));
     }
 
     /** POST /api/retirada -> {"id": "...", "cantidad": X}. 400 si no hay fondos. */
@@ -65,21 +60,21 @@ public class BancoController {
         if (invalida != null) {
             return invalida;
         }
-        Cuenta cuenta = repositorio.obtener(req.getId());
-        if (cuenta == null) {
-            return error(HttpStatus.NOT_FOUND, "Cliente no encontrado", "id", req.getId());
-        }
 
-        // Operación atómica: consultar saldo y descontar ocurre en una única
-        // sección crítica dentro de Cuenta.retirar(), sin ventana para race conditions.
-        if (!cuenta.retirar(req.getCantidad())) {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("error", "Fondos insuficientes");
-            body.put("id", req.getId());
-            body.put("saldo_actual", cuenta.getSaldo());
-            return ResponseEntity.badRequest().body(body);
-        }
-        return ResponseEntity.ok(respuestaSaldo(cuenta));
+        // Una sola sentencia SQL comprueba los fondos y descuenta (ver BancoRepository),
+        // sin ventana para condiciones de carrera aunque haya varias réplicas.
+        BancoRepository.Retirada resultado = repositorio.retirar(req.getId(), req.getCantidad());
+        return switch (resultado.estado()) {
+            case HECHA -> ResponseEntity.ok(respuestaSaldo(req.getId(), resultado.saldo()));
+            case NO_EXISTE -> error(HttpStatus.NOT_FOUND, "Cliente no encontrado", "id", req.getId());
+            case SIN_FONDOS -> {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("error", "Fondos insuficientes");
+                body.put("id", req.getId());
+                body.put("saldo_actual", resultado.saldo());
+                yield ResponseEntity.badRequest().body(body);
+            }
+        };
     }
 
     /** POST /api/usuario/crear -> {"id": "...", "saldo_inicial": X} */
@@ -94,7 +89,7 @@ public class BancoController {
         if (!repositorio.crear(req.getId(), req.getSaldoInicial())) {
             return error(HttpStatus.CONFLICT, "El usuario ya existe", "id", req.getId());
         }
-        return ResponseEntity.status(HttpStatus.CREATED).body(respuestaSaldo(repositorio.obtener(req.getId())));
+        return ResponseEntity.status(HttpStatus.CREATED).body(respuestaSaldo(req.getId(), req.getSaldoInicial()));
     }
 
     /**
@@ -111,10 +106,10 @@ public class BancoController {
         return null;
     }
 
-    private static Map<String, Object> respuestaSaldo(Cuenta cuenta) {
+    private static Map<String, Object> respuestaSaldo(String id, BigDecimal saldo) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("id", cuenta.getId());
-        body.put("saldo", cuenta.getSaldo());
+        body.put("id", id);
+        body.put("saldo", saldo);
         return body;
     }
 
