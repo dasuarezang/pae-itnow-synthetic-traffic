@@ -17,6 +17,7 @@
         <jackson.version>2.17.1</jackson.version>
         <slf4j.version>2.0.13</slf4j.version>
         <logback.version>1.5.6</logback.version>
+        <junit.version>5.10.3</junit.version>
         <mainClass>com.example.bankapi.Main</mainClass>
     </properties>
 
@@ -49,6 +50,15 @@
             <artifactId>logback-classic</artifactId>
             <version>${logback.version}</version>
         </dependency>
+
+        <!-- Tests: JUnit 5. Los tests HTTP levantan la app real en un puerto libre y usan
+             java.net.http.HttpClient, así que no hace falta ninguna otra dependencia. -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -64,6 +74,13 @@
                 </configuration>
             </plugin>
 
+            <!-- Surefire: ejecuta los tests de JUnit 5 en "mvn package" -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+
             <!-- Shade plugin: genera un Fat JAR ejecutable (todas las dependencias embebidas) -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -76,6 +93,8 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
+                            <!-- No deja un dependency-reduced-pom.xml suelto en la raíz del módulo -->
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>${mainClass}</mainClass>

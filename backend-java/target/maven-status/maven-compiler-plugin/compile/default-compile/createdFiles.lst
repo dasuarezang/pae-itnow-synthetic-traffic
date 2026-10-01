@@ -1,6 +1,0 @@
-com\example\bankapi\dto\MovimientoRequest.class
-com\example\bankapi\repository\BancoRepository.class
-com\example\bankapi\logging\TrafficLogger.class
-com\example\bankapi\dto\CrearUsuarioRequest.class
-com\example\bankapi\Main.class
-com\example\bankapi\model\Cuenta.class
