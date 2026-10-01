@@ -1,35 +1,52 @@
 # bank-api-stress
 
-API REST bancaria en **Spring Boot 3 (Java 21)**, pensada como diana de pruebas
-de estrés con JMeter y como aplicación de referencia de MORFEO: cada petición
-deja una línea en `trafico.log`, que es la entrada del `log_analyzer`.
+API REST bancaria en **Spring Boot 3 (Java 21)** con **PostgreSQL**, pensada como
+diana de pruebas de estrés con JMeter y como aplicación de referencia de MORFEO:
+cada petición deja una línea en `trafico.log`, que es la entrada del
+`log_analyzer`.
+
+Los datos están en PostgreSQL, no en memoria, para que varias réplicas de la app
+(Docker, Kubernetes) compartan los mismos saldos y usuarios.
 
 ## Requisitos
-- JDK 21+
-- Maven 3.8+
+- JDK 21+ y Maven 3.8+
+- PostgreSQL 16. Lo más cómodo es Docker, con `docker compose`.
+- Docker también para los tests (Testcontainers).
 
-## Compilar
+## Arrancar con Docker Compose
 
 ```bash
 cd backend-java
-mvn clean package
+mvn clean package -DskipTests      # el Dockerfile copia el jar ya compilado
+docker compose up -d --build
 ```
 
-Esto ejecuta los tests y genera `target/bank-api-stress.jar`, un jar ejecutable
-de Spring Boot con todas las dependencias dentro. Para compilar sin tests:
-`mvn clean package -DskipTests`.
+Levanta PostgreSQL (`banco`/`banco`/`banco`, datos en el volumen `pgdata`) y la
+app en `http://localhost:7070`. La app espera a que PostgreSQL esté sano. El log
+de tráfico queda en `backend-java/logs/trafico.log`.
 
-`target/` no está en git: el jar se genera en cada máquina. Los tests de
-`claude-python` que usan el jar real (`test_backend_jar`, `test_integration`)
-lo buscan en `backend-java/target/bank-api-stress.jar` y se saltan si no existe.
+```bash
+docker compose logs -f app    # consola de la app
+docker compose down           # parar (los datos se conservan)
+docker compose down -v        # parar y borrar los datos
+```
 
-## Ejecutar
+## Arrancar sin Docker
+
+Con un PostgreSQL propio (por defecto, `localhost:5432`, base de datos, usuario y
+contraseña `banco`):
 
 ```bash
 java -jar target/bank-api-stress.jar
+DB_URL=jdbc:postgresql://otro-host:5432/banco DB_USER=... DB_PASSWORD=... java -jar target/bank-api-stress.jar
 ```
 
-El servidor arranca en `http://localhost:7070` y precarga:
+Si no hay base de datos al arrancar, la app no arranca: falla al crear la tabla.
+
+## Datos
+
+Al arrancar, cada réplica ejecuta `schema.sql` (crea la tabla `cuentas` si no
+existe) y `data.sql` (añade los clientes precargados si no existen):
 
 | id       | saldo inicial |
 |----------|---------------|
@@ -37,7 +54,33 @@ El servidor arranca en `http://localhost:7070` y precarga:
 | user_002 | 500.00        |
 | user_003 | 2500.00       |
 
-### Configuración
+Las dos se pueden ejecutar muchas veces, y con varias réplicas arrancando a la
+vez. **No borran nada**: los datos sobreviven a los reinicios de la app.
+
+### Resetear antes de cada experimento
+
+```bash
+docker compose exec -T postgres psql -U banco -d banco < db/reset.sql
+```
+
+`db/reset.sql` borra todas las cuentas y vuelve a cargar las 3 iniciales. La app
+no lo hace al arrancar: con varias réplicas, un pod que se reiniciara a mitad de
+una prueba borraría los datos de todos.
+
+### Varias réplicas
+
+Todas las réplicas apuntan a la misma base de datos. Cada operación es una sola
+sentencia SQL atómica (por ejemplo, `UPDATE ... SET saldo = saldo - ? WHERE id = ?
+AND saldo >= ? RETURNING saldo`), así que un usuario creado en una réplica se ve
+en las demás, y el saldo nunca queda negativo aunque lleguen retiradas
+simultáneas por réplicas distintas.
+
+```bash
+PORT=7071 java -jar target/bank-api-stress.jar &
+PORT=7072 java -jar target/bank-api-stress.jar &
+```
+
+## Configuración
 
 Variables de entorno, todas opcionales (definidas en `application.properties`):
 
@@ -45,26 +88,53 @@ Variables de entorno, todas opcionales (definidas en `application.properties`):
 |-----------------------|---------------|-----|
 | `PORT`                | `7070`        | puerto HTTP |
 | `TRAFFIC_LOG`         | `trafico.log` | ruta del log de tráfico (relativa al directorio de trabajo) |
-| `MAX_THREADS`         | `200`         | máximo de hilos de Tomcat: techo de peticiones atendidas a la vez |
 | `SESSION_TIMEOUT_MIN` | `30`          | minutos de inactividad tras los que caduca la sesión |
+| `MAX_THREADS`         | `200`         | **cola web:** hilos de Tomcat, peticiones atendidas a la vez |
+| `ACCEPT_COUNT`        | `100`         | **cola web:** conexiones que esperan cuando todos los hilos están ocupados |
+| `DB_URL`              | `jdbc:postgresql://localhost:5432/banco` | base de datos |
+| `DB_USER` / `DB_PASSWORD` | `banco` / `banco` | credenciales |
+| `DB_POOL_SIZE`        | `10`          | **cola del DataSource:** conexiones del pool (HikariCP) |
+| `DB_TIMEOUT_MS`       | `5000`        | **cola del DataSource:** cuánto espera una petición a que quede una conexión libre; si no la consigue, 503 |
+| `DB_INIT`             | `always`      | `never` para no ejecutar `schema.sql`/`data.sql` al arrancar |
 
-```bash
-PORT=8080 TRAFFIC_LOG=/datos/trafico.log java -jar target/bank-api-stress.jar
-```
+Límite global: las conexiones de todas las réplicas comparten el máximo de
+PostgreSQL (`max_connections`, 100 por defecto), así que réplicas × `DB_POOL_SIZE`
+tiene que quedar por debajo.
 
-### Healthcheck
+### Las dos colas
 
-`GET /actuator/health` devuelve `{"status":"UP"}`. Sirve para el healthcheck de
-Docker y no se escribe en `trafico.log`.
+Una petición espera primero a un hilo de Tomcat (**cola web**) y, dentro de él,
+a una conexión del pool (**cola del DataSource**). Bajo carga, se llena antes la
+del DataSource: los hilos de Tomcat se quedan bloqueados esperando conexión, la
+latencia sube y, si la espera supera `DB_TIMEOUT_MS`, la petición responde 503.
+
+| Qué medir | Dónde |
+|-----------|-------|
+| Espera en la cola web | tiempo visto por el cliente − `TIEMPO_MS` del log (el log no incluye esa espera) |
+| Hilos de Tomcat ocupados | `GET /actuator/metrics/tomcat.threads.busy` |
+| Peticiones esperando conexión | `GET /actuator/metrics/hikaricp.connections.pending` |
+| Conexiones en uso / tiempo para obtenerla / timeouts | `hikaricp.connections.active`, `hikaricp.connections.acquire`, `hikaricp.connections.timeout` |
+| Lado de PostgreSQL | `SELECT * FROM pg_stat_activity` |
+
+### Health y probes
+
+| Ruta | Para qué | Mira la BD |
+|------|----------|------------|
+| `/actuator/health` | healthcheck de Docker; lo usa `simulador-usuarios` antes de empezar | sí (`DOWN` y 503 si no hay BD) |
+| `/actuator/health/liveness` | liveness de Kubernetes: si falla, se reinicia el pod | **no**: reiniciar no arregla una BD caída |
+| `/actuator/health/readiness` | readiness de Kubernetes: si falla, el pod sale del balanceo | sí |
+
+Ni `/actuator/*` ni las métricas se escriben en `trafico.log`, y el `jar_scanner`
+de MORFEO no las cuenta como endpoints.
 
 ## Endpoints
 
 | Método | Ruta | Cuerpo | Respuestas |
 |--------|------|--------|------------|
-| GET  | `/api/saldo/{id}`     | | 200, 404 |
-| POST | `/api/ingreso`        | `{"id": "...", "cantidad": X}` | 200, 400, 404 |
-| POST | `/api/retirada`       | `{"id": "...", "cantidad": X}` | 200, 400 (también sin fondos), 404 |
-| POST | `/api/usuario/crear`  | `{"id": "...", "saldo_inicial": X}` | 201, 400, 409 |
+| GET  | `/api/saldo/{id}`     | | 200, 404, 503 |
+| POST | `/api/ingreso`        | `{"id": "...", "cantidad": X}` | 200, 400, 404, 503 |
+| POST | `/api/retirada`       | `{"id": "...", "cantidad": X}` | 200, 400 (también sin fondos), 404, 503 |
+| POST | `/api/usuario/crear`  | `{"id": "...", "saldo_inicial": X}` | 201, 400, 409, 503 |
 
 | Código | Cuándo |
 |--------|--------|
@@ -73,6 +143,7 @@ Docker y no se escribe en `trafico.log`.
 | 405 / 415 | método no permitido / falta `Content-Type: application/json` |
 | 409 | el usuario ya existe |
 | 500 | error interno (el detalle sale por la consola, no en la respuesta) |
+| 503 | `{"error": "Base de datos no disponible"}`: la BD no responde o no hay conexión libre en el pool antes de `DB_TIMEOUT_MS` |
 
 ```bash
 curl http://localhost:7070/api/saldo/user_001
@@ -142,10 +213,11 @@ que guardar la cookie:
 
 ## Notas para la prueba de estrés con JMeter
 
+- Antes de cada prueba, resetea los datos con `db/reset.sql`.
 - Apunta un Thread Group concurrente contra `POST /api/retirada` sobre el mismo
   `id` (por ejemplo `user_002`, 500 €) con cantidades pequeñas: el saldo nunca
-  baja de 0 ni se corrompe, gracias a la sección crítica atómica de
-  `Cuenta.retirar()`.
+  baja de 0 ni se corrompe, porque la retirada es una sola sentencia SQL atómica
+  (`BancoRepository.retirar()`), también con varias réplicas.
 - El log lo escribe un logger asíncrono (cola + hilo único) que vuelca al disco
   por lotes. La cola admite 100.000 líneas pendientes. Si el disco no da abasto
   y se llena, las sobrantes se descartan en lugar de agotar la memoria, y se
@@ -159,9 +231,19 @@ que guardar la cookie:
 mvn test
 ```
 
-- `CuentaTest`: atomicidad de ingresos y retiradas con muchos hilos.
+**Necesitan Docker en marcha:** Testcontainers levanta un `postgres:16` para
+todos los tests y lo elimina al acabar. Sin Docker, los tests de base de datos
+fallan; para compilar igualmente, usa `mvn clean package -DskipTests`.
+
+- `BancoRepositoryTest`: atomicidad contra PostgreSQL. 2.000 retiradas
+  simultáneas sobre la misma cuenta, ingresos y retiradas mezclados que cuadran,
+  altas simultáneas del mismo id y escala exacta de los importes.
+- `ApiTest`: arranca la aplicación en un puerto libre y prueba endpoints,
+  errores, sesiones por cookie, que el healthcheck y las métricas no se
+  registran, 1.000 retiradas concurrentes por HTTP y que cada línea del log
+  cumple el formato. Antes de cada test deja la tabla como `db/reset.sql`.
+- `BaseDeDatosCaidaTest`: sin base de datos, la API responde 503 (no 500), lo
+  registra en el log, y el pod sigue vivo (liveness) pero fuera del balanceo
+  (readiness). No necesita Docker.
 - `TrafficLoggerTest`: formato de línea, saneado, UTF-8, vaciado al apagar y
   descarte con la cola llena.
-- `ApiTest`: arranca la aplicación en un puerto libre y prueba endpoints,
-  errores, sesiones por cookie, que el healthcheck no se registra, 1.000
-  retiradas concurrentes por HTTP y que cada línea del log cumple el formato.

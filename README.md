@@ -17,7 +17,7 @@ sus usuarios.
 
 | Carpeta | Qué es | Lenguaje |
 |---------|--------|----------|
-| [`backend-java`](backend-java/README.md) | La aplicación de referencia: una API bancaria que escribe `trafico.log` | Java 21, Spring Boot 3 |
+| [`backend-java`](backend-java/README.md) | La aplicación de referencia: una API bancaria con PostgreSQL que escribe `trafico.log` | Java 21, Spring Boot 3, PostgreSQL 16 |
 | [`simulador-usuarios`](simulador-usuarios/README.md) | Genera tráfico HTTP real contra la API, imitando a usuarios | Java 21 |
 | [`claude-python`](claude-python/README.md) | Bloque de procesamiento: escanea el jar, analiza los logs y entrena el modelo de tráfico | Python |
 | `inyeccion-jmeter` | Plan JMeter construido a partir del modelo | (pendiente) |
@@ -28,13 +28,14 @@ propio README.
 
 ## Puesta en marcha
 
-Requisitos: JDK 21+ y Maven 3.8+.
+Requisitos: JDK 21+, Maven 3.8+ y Docker (PostgreSQL y tests del backend).
 
 ```bash
-# 1. API (puerto 7070, escribe trafico.log en el directorio actual)
+# 1. PostgreSQL + API (puerto 7070, log en backend-java/logs/trafico.log)
 cd backend-java
 mvn clean package
-java -jar target/bank-api-stress.jar
+docker compose up -d --build
+docker compose exec -T postgres psql -U banco -d banco < db/reset.sql   # datos iniciales
 
 # 2. Tráfico de usuarios (en otra terminal), un día entero
 cd simulador-usuarios
@@ -44,7 +45,7 @@ java -jar target/simulador-usuarios.jar --duracion 24h --zona Europe/Madrid
 # 3. Del log al modelo (bloque Python)
 cd claude-python
 morfeo generate --jar ../backend-java/target/bank-api-stress.jar \
-    --logs ../backend-java/trafico.log \
+    --logs ../backend-java/logs/trafico.log \
     --out-dir build --tz Europe/Madrid
 ```
 
@@ -110,7 +111,30 @@ cliente se da de alta en su primera visita y recorre los endpoints con esperas
 realistas. También hay retiradas sin fondos, algún JSON roto y bots que piden
 rutas inexistentes. Detalle en [su README](simulador-usuarios/README.md).
 
-### 5. Otros
+### 5. Base de datos (rama `mejoras/backend-java-bd`)
+
+El laboratorio irá en Kubernetes con varias réplicas de la app. Con los datos en
+memoria, cada pod tenía sus propios saldos y usuarios. Ahora están en
+**PostgreSQL 16**, compartido por todas las réplicas:
+
+- **Atomicidad en la base de datos:** cada operación es una sola sentencia SQL
+  (`UPDATE ... WHERE saldo >= ? RETURNING saldo`), con `JdbcTemplate` y sin JPA.
+  Sigue siendo atómica aunque haya varias réplicas, cosa que el `synchronized` en
+  memoria no garantizaba.
+- **Dos colas que estudiar:** la web (hilos de Tomcat: `MAX_THREADS`,
+  `ACCEPT_COUNT`) y la del DataSource (pool de HikariCP: `DB_POOL_SIZE`,
+  `DB_TIMEOUT_MS`). Se observan en `/actuator/metrics`.
+- **503** cuando la base de datos no responde o no hay conexión libre a tiempo:
+  es el síntoma de la cola del DataSource saturada, distinto de un 500.
+- **Datos repetibles:** sobreviven a los reinicios, y antes de cada experimento
+  se vuelven al estado inicial con `db/reset.sql`. La app no los borra al
+  arrancar, porque con varias réplicas un reinicio borraría los de todos.
+- **Probes de Kubernetes:** liveness sin la base de datos y readiness con ella.
+- `Dockerfile` y `docker-compose.yml` (PostgreSQL + app) para el laboratorio local.
+
+El contrato con el bloque Python no cambia, salvo el 503 (J-003 en `coordinacion/`).
+
+### 6. Otros
 
 - `/actuator/health` para el healthcheck de Docker. No se escribe en el log y el
   escáner de MORFEO no lo cuenta como endpoint.
@@ -119,10 +143,10 @@ rutas inexistentes. Detalle en [su README](simulador-usuarios/README.md).
 
 ### Tests
 
-| Módulo | Tests | Qué cubren |
-|--------|-------|------------|
-| `backend-java` | 17 | Atomicidad de las cuentas con muchos hilos; formato y saneado del log; la app real por HTTP: endpoints, errores, sesiones, healthcheck, 1.000 retiradas concurrentes |
-| `simulador-usuarios` | 12 | Opciones, curva horaria, popularidad; sesiones contra un servidor falso (cookies, alta de clientes, cuerpos válidos, bots) |
+| Módulo | Qué cubren |
+|--------|------------|
+| `backend-java` | Atomicidad contra un PostgreSQL real (Testcontainers, necesita Docker); formato y saneado del log; la app real por HTTP: endpoints, errores, sesiones, healthcheck, métricas, 1.000 retiradas concurrentes; 503 y probes sin base de datos |
+| `simulador-usuarios` | Opciones, curva horaria, popularidad; sesiones contra un servidor falso (cookies, alta de clientes, cuerpos válidos, bots) |
 
 ```bash
 mvn test    # en backend-java o en simulador-usuarios

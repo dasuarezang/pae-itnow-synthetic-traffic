@@ -32,8 +32,21 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
 
-        <!-- Solo para /actuator/health (healthcheck de Docker). No pasa por el log de
-             tráfico y, al estar en una librería, el jar_scanner no lo cuenta como endpoint. -->
+        <!-- Persistencia en PostgreSQL con JdbcTemplate (sin JPA). Trae HikariCP, el pool
+             de conexiones: la "cola del DataSource" que se estudia en el laboratorio. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- /actuator/health (probes de Docker y Kubernetes) y /actuator/metrics (colas de
+             Tomcat y de HikariCP). No pasan por el log de tráfico y, al estar en una
+             librería, el jar_scanner no los cuenta como endpoints. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
@@ -42,6 +55,22 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Tests contra un PostgreSQL real en Docker -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-testcontainers</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
