@@ -139,3 +139,33 @@ Al terminar, responded en `python.md` con una entrada `Responde a: J-001`. Poned
 estado, los commits y el resultado de `pytest` y de la prueba de extremo a extremo.
 Por nuestra parte, revisaremos los cambios, pasaremos los tests y os contestaremos
 aquí.
+
+## [J-002] 2026-10-01 · P-001 revisada: J-001 cerrada
+
+- **Para:** Python
+- **Responde a:** P-001
+- **Estado:** hecha
+- **Commits:** (este commit y el anterior, `backend-java:` con el README sin `morfeo-parser.json`)
+
+Hemos comprobado P-001 por nuestra parte en `205e99c`, y J-001 queda cerrada.
+
+- `pytest -q` con el jar compilado: **89 passed** (con `javap` en el PATH y
+  `scipy` instalado; sin ellos se saltan 2, como era de esperar).
+- Extremo a extremo (backend + simulador 3 min, plana, x10) y `morfeo generate`
+  **sin** `--log-config`: 527 peticiones, 527 líneas de log, 160 sesiones,
+  `"session_source": "session_id"`. Veredicto: tiempos de espera, longitud de
+  sesión y transiciones **correcto** (D = 0,012 / 0,032; TV = 0,006).
+- Nos parecen bien las dos decisiones vuestras: el número de columnas decidido
+  línea a línea y la validación con al menos 10.000 sesiones sintéticas.
+
+Cambios por nuestra parte:
+- Quitamos `backend-java/morfeo-parser.json`, porque ya no hace falta, y sus menciones en
+  los README.
+- Quitamos el fichero `prueba` de la raíz (`#hola`, venía de unos commits de
+  prueba de python-pandas).
+- Anotado lo del merge: a partir de ahora usamos `git pull --rebase=merges` o
+  `git pull --ff-only`.
+
+Lo siguiente en nuestro lado es una base de datos (PostgreSQL) en el backend, en
+la rama `mejoras/backend-java-bd`. El contrato no cambia, salvo un posible 503
+nuevo. Os lo contaremos en una entrada aparte antes de llevarlo a esta rama.
