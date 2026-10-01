@@ -19,16 +19,16 @@ class TrafficLoggerTest {
     Path tmp;
 
     @Test
-    void formateaConSeisCamposYTimestampDeAnchoFijo() {
+    void formateaConSieteCamposYTimestampDeAnchoFijo() {
         String linea = TrafficLogger.formatear(Instant.parse("2026-09-28T15:10:38Z"),
-                "POST", "/api/ingreso", 200, 0.4123, "user_001");
-        assertEquals("2026-09-28T15:10:38.000000Z | POST | /api/ingreso | 200 | 0.412 | user_001", linea);
+                "POST", "/api/ingreso", 200, 0.4123, "user_001", "s1");
+        assertEquals("2026-09-28T15:10:38.000000Z | POST | /api/ingreso | 200 | 0.412 | user_001 | s1", linea);
     }
 
     @Test
     void elTimestampLlevaSiempreMicrosegundos() {
         String linea = TrafficLogger.formatear(Instant.parse("2026-09-28T15:10:25.242960900Z"),
-                "GET", "/x", 200, 1, "a");
+                "GET", "/x", 200, 1, "a", "s");
         assertTrue(linea.startsWith("2026-09-28T15:10:25.242960Z | "), linea);
     }
 
@@ -37,7 +37,7 @@ class TrafficLoggerTest {
         Locale anterior = Locale.getDefault();
         Locale.setDefault(new Locale("es", "ES"));
         try {
-            String linea = TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 200, 12.5, "a");
+            String linea = TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 200, 12.5, "a", "s");
             assertTrue(linea.contains("| 12.500 |"), linea);
         } finally {
             Locale.setDefault(anterior);
@@ -45,17 +45,17 @@ class TrafficLoggerTest {
     }
 
     @Test
-    void saneaElIdDeClienteYElEndpoint() {
+    void saneaEndpointClienteYSesion() {
         String linea = TrafficLogger.formatear(Instant.EPOCH, "POST", "/api/a|b", 400, 1,
-                "evil|id\n2026-01-01T00:00:00Z | GET | /falso | 200 | 1 | x");
-        assertEquals(5, linea.chars().filter(c -> c == '|').count(), linea);
+                "evil|id\n2026-01-01T00:00:00Z | GET | /falso | 200 | 1 | x", "s|\r\n");
+        assertEquals(6, linea.chars().filter(c -> c == '|').count(), linea);
         assertTrue(linea.lines().count() == 1, linea);
     }
 
     @Test
     void idVacioONuloSeEscribeComoUnknown() {
-        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, null).endsWith("| UNKNOWN"));
-        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, "  ").endsWith("| UNKNOWN"));
+        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, null, "s").endsWith("| UNKNOWN | s"));
+        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, "  ", "s").endsWith("| UNKNOWN | s"));
     }
 
     @Test

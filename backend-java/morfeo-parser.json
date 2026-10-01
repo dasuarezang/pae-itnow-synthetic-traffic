@@ -1,0 +1,5 @@
+{
+  "format": "pipe",
+  "pipe_columns": ["timestamp", "method", "path", "status", "latency_ms", "client_id", "session_id"],
+  "timestamp_is": "end"
+}

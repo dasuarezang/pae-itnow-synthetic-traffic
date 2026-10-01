@@ -1,6 +1,7 @@
 package com.example.bankapi.repository;
 
 import com.example.bankapi.model.Cuenta;
+import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,12 +16,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * La atomicidad de las OPERACIONES DE SALDO (ingreso/retirada) no depende de este mapa,
  * sino de la sincronización interna de cada objeto Cuenta (ver Cuenta.java).
  */
+@Repository
 public class BancoRepository {
 
     private final ConcurrentHashMap<String, Cuenta> cuentas = new ConcurrentHashMap<>();
 
-    public boolean existe(String id) {
-        return cuentas.containsKey(id);
+    /** Arranca con los 3 clientes ficticios ya cargados. */
+    public BancoRepository() {
+        precargarDatos();
     }
 
     public Cuenta obtener(String id) {
