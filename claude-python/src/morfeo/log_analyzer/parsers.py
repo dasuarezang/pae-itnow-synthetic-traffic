@@ -64,6 +64,14 @@ def collect_files(paths: Sequence[str | Path] | str | Path) -> list[Path]:
     for item in paths:
         p = Path(item)
         if p.is_dir():
+            resolved = p.resolve()
+            if resolved == Path(resolved.anchor):
+                # p. ej. un "\" suelto en PowerShell: recorrer todo el disco no tiene sentido
+                raise ValueError(
+                    f"la ruta de logs {str(item)!r} es la raíz del disco ({resolved}); "
+                    "indica la carpeta de los logs. En PowerShell, para partir un comando "
+                    "en varias líneas se usa ` (acento grave), no \\"
+                )
             for f in p.rglob("*"):
                 if f.is_file() and _is_log_name(f.name):
                     found.add(f)

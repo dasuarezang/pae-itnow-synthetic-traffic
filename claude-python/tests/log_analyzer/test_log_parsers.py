@@ -153,3 +153,10 @@ def test_detection_reads_only_the_head(tmp_path: Path) -> None:
     assert 0 < len(head) < n and head[-1] == line.rstrip("\n")  # sin la línea cortada
     df = read_logs([log], load_parser_config("auto"))
     assert len(df) == n and (df["client_id"] == "josé").all()
+
+
+def test_drive_root_is_rejected() -> None:
+    # un "\" suelto en PowerShell llega como la raíz del disco; no se debe recorrer entero
+    root = Path(Path.cwd().anchor)
+    with pytest.raises(ValueError, match="raíz del disco"):
+        read_logs([root], load_parser_config("auto"))
