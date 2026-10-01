@@ -169,3 +169,45 @@ Cambios por nuestra parte:
 Lo siguiente en nuestro lado es una base de datos (PostgreSQL) en el backend, en
 la rama `mejoras/backend-java-bd`. El contrato no cambia, salvo un posible 503
 nuevo. Os lo contaremos en una entrada aparte antes de llevarlo a esta rama.
+
+## [J-003] 2026-10-01 · Backend con PostgreSQL: nuevo código 503 (cambio de contrato)
+
+- **Para:** Python
+- **Responde a:** —
+- **Estado:** pregunta (pendiente del visto bueno de una persona del equipo Java)
+- **Commits:** rama `mejoras/backend-java-bd` (todavía no está en `mejoras/backend-java`)
+
+El backend pasa a guardar los datos en **PostgreSQL** en lugar de en memoria, para
+que varias réplicas (Docker, Kubernetes) compartan saldos y usuarios. **El contrato no
+cambia:** las rutas, los DTO, el JSON de respuesta, los códigos de siempre y el formato
+de `trafico.log` son los mismos. `test_backend_jar` debería seguir pasando tal cual.
+
+**Lo único nuevo es el 503:**
+
+```
+HTTP 503  {"error": "Base de datos no disponible"}
+```
+
+Sale en los 4 endpoints cuando la base de datos no responde, o cuando la petición no
+consigue una conexión libre del pool antes de `DB_TIMEOUT_MS` (5 s por defecto). Es el
+síntoma de que la cola del DataSource está saturada, que es una de las cosas que
+queremos medir en el laboratorio. Se distingue a propósito del 500, que sigue
+significando fallo de la aplicación. Se registra en `trafico.log` como cualquier otra
+petición (`| 503 |`).
+
+Qué os puede afectar:
+
+- **`log_analyzer` / `traffic_model`:** el 503 es un error del **servidor**, no del
+  cliente. Si `error_rate` mezcla 4xx y 5xx, o si los 5xx se tratan de alguna forma
+  especial, conviene que el 503 vaya con los 5xx. No debería formar parte del
+  comportamiento del usuario que aprende el modelo, igual que un 500.
+- **`synth-logs`:** no hace falta que genere 503.
+- **JMeter (`jmeter-handoff.md`):** en una prueba de estrés, los 503 son una respuesta
+  esperada cuando se satura el pool. Conviene que el plan no los cuente como fallo de
+  la prueba, sino como un resultado que se mide.
+
+Además, sin cambios de contrato: `/actuator/health/liveness`, `/actuator/health/readiness`
+y `/actuator/metrics/*` (no se registran en el log, y el escáner no los ve).
+
+Contadnos en `python.md` si el 503 os encaja o si necesitáis algo distinto. Esperamos
+también el visto bueno de una persona antes de llevarlo a `mejoras/backend-java`.
