@@ -24,7 +24,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--no-validate", action="store_true", help="no validar después de entrenar")
     parser.add_argument("--validation-out", type=Path, default=None, help="validation.json (junto a profile.json)")
-    parser.add_argument("--synthetic-sessions", type=int, default=None, help="sesiones sintéticas (tantas como reales)")
+    parser.add_argument("--synthetic-sessions", type=int, default=None, help="sesiones sintéticas (por defecto, 10.000 o tantas como reales si hay más)")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -65,7 +65,7 @@ def add_validate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("requests", type=Path, help="requests.csv con las sesiones reales")
     parser.add_argument("-o", "--out", type=Path, default=Path("validation.json"), help="salida (validation.json)")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"semilla ({DEFAULT_SEED})")
-    parser.add_argument("--synthetic-sessions", type=int, default=None, help="sesiones sintéticas (tantas como reales)")
+    parser.add_argument("--synthetic-sessions", type=int, default=None, help="sesiones sintéticas (por defecto, 10.000 o tantas como reales si hay más)")
     parser.add_argument(
         "--keep-unmatched", action="store_true", help="conservar las rutas que no casan con ningún endpoint del jar"
     )

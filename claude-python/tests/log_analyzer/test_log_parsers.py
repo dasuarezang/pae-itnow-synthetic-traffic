@@ -160,3 +160,53 @@ def test_drive_root_is_rejected() -> None:
     root = Path(Path.cwd().anchor)
     with pytest.raises(ValueError, match="raíz del disco"):
         read_logs([root], load_parser_config("auto"))
+
+
+BACKEND_PARSER = Path(__file__).resolve().parents[3] / "backend-java" / "morfeo-parser.json"
+
+
+def test_pipe_with_session_column_needs_no_config() -> None:
+    df, cfg = load("trafico_7col.log")
+    result = analyze(df, config=cfg)
+    assert result.summary["input"]["format"] == "pipe"
+    assert result.summary["input"]["session_source"] == "session_id"
+    req = result.requests
+    assert sorted(req["session_id"].unique()) == [
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "4ce89f0ec4024fdb9d390429d50db6a6", "9a0b1c2d3e4f5061728394a5b6c7d8e9"]
+    s = req[req["session_id"] == "4ce89f0ec4024fdb9d390429d50db6a6"].sort_values("seq")
+    assert s["seq"].tolist() == [0, 1, 2]
+    assert s["latency_ms"].tolist() == pytest.approx([1.25, 0.734, 0.91])  # 3 decimales
+    # inicio de la retirada (34.548091 - 0.000734) menos fin de la consulta (30.120000)
+    assert s["think_time_ms"].iloc[1] == pytest.approx(4427.357, abs=1e-3)
+
+
+def test_pipe_six_columns_still_groups_by_client() -> None:
+    df, cfg = load("trafico_sample.log")
+    result = analyze(df, config=cfg)
+    assert result.summary["input"]["session_source"] == "client_gap"
+    assert (df["session_id"] == "").all()
+    assert len(df) == 6
+
+
+def test_mixed_six_and_seven_columns(tmp_path: Path) -> None:
+    (tmp_path / "antiguo.log").write_text((LOGS / "trafico_sample.log").read_text())
+    (tmp_path / "nuevo.log").write_text((LOGS / "trafico_7col.log").read_text())
+    cfg = load_parser_config("auto")
+    result = analyze(read_logs([tmp_path], cfg), config=cfg)
+    assert result.summary["totals"]["requests"] == 11  # 6 + 5, ninguna línea perdida
+    ids = set(result.requests["session_id"])
+    assert "4ce89f0ec4024fdb9d390429d50db6a6" in ids and "user_001#0" in ids
+
+
+def test_explicit_pipe_columns_are_strict(tmp_path: Path) -> None:
+    six = tmp_path / "seis.json"
+    six.write_text(json.dumps({"format": "pipe", "pipe_columns": [
+        "timestamp", "method", "path", "status", "latency_ms", "client_id"], "timestamp_is": "end"}))
+    with pytest.raises(LogParseError, match="se esperaban 6 campos"):
+        read_logs([LOGS / "trafico_7col.log"], load_parser_config(None, six))
+
+
+@pytest.mark.skipif(not BACKEND_PARSER.exists(), reason="no está backend-java/morfeo-parser.json")
+def test_backend_parser_config_still_works() -> None:
+    df, cfg = load("trafico_7col.log", config=BACKEND_PARSER)
+    assert analyze(df, config=cfg).summary["input"]["session_source"] == "session_id"

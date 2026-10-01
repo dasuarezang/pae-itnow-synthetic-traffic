@@ -15,6 +15,11 @@ bloque JMeter.
 | Curva de carga por hora | `hourly_curve.hours[].sessions_per_hour` y `rps` | Hora local en `hourly_curve.timezone` |
 | Errores esperados | `endpoints[id].error_rate` | Sirve para decidir qué respuestas no cuentan como fallo del sistema |
 
+**Sesiones y cookies.** El backend identifica la sesión con la cookie
+`MORFEO_SID` y da una nueva a cada petición que no la trae. El plan necesita un
+*HTTP Cookie Manager*; sin él, cada petición es una sesión distinta en
+`trafico.log` y la validación del tráfico generado no tiene sentido.
+
 Un endpoint con `method: "ANY"` en `endpoints.json` (un `@RequestMapping`
 sin método en Spring) aparece en `profile.json` con el método real de los logs:
 `ANY /x` en el jar puede ser `GET /x` y `POST /x` en el perfil. Para unirlos,

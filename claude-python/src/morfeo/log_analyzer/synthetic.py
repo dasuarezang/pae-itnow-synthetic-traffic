@@ -15,8 +15,9 @@ Los tiempos de espera y las latencias son lognormales y el inicio de las
 sesiones sigue una curva diaria con picos por la mañana y por la tarde en hora
 local. Las sesiones de un mismo cliente se separan al menos
 ``SESSION_SEPARATION_S`` para que el corte por inactividad de 1800 s las
-recupere tal cual. El formato pipe imita trafico.log: timestamp de fin, con 9
-decimales en la mitad de las líneas y 6 en la otra.
+recupere tal cual. El formato pipe imita el trafico.log del backend: timestamp
+de fin (con 9 decimales en la mitad de las líneas y 6 en la otra) y una 7.ª
+columna con el id de sesión de 32 caracteres hexadecimales.
 """
 
 from __future__ import annotations
@@ -266,6 +267,18 @@ def _client_names(n: int) -> list[str]:
     return [f"user_{i:0{width}d}" for i in range(1, n + 1)]
 
 
+def _session_ids(seed: int, n: int) -> list[str]:
+    """Ids de sesión con la forma de la cookie MORFEO_SID del backend: 32 caracteres hexadecimales.
+
+    Salen de un generador propio (misma semilla) para no cambiar el resto del
+    log sintético. Cada petición de ruido tiene su propia sesión, como en el
+    servidor, que da una cookie nueva a quien no trae ninguna.
+    """
+    rng = np.random.default_rng([seed, 0x5E55])
+    words = rng.integers(0, 2**63, size=(n, 2), dtype=np.int64)
+    return [f"{a:016x}{b:016x}" for a, b in words.tolist()]
+
+
 def _iso(ns: np.ndarray, unit: str) -> np.ndarray:
     return np.char.add(np.datetime_as_string(ns.view("datetime64[ns]"), unit=unit), "Z")
 
@@ -389,10 +402,11 @@ def generate_synthetic_logs(
 
     lines: list[str] = []
     if fmt == "pipe":
+        sid = _session_ids(seed, int(rows["session"].max()) + 1 if rows["session"].size else 0)
         for i in order.tolist():
             lines.append(
                 f"{ts_text[i]} | {rows['method'][i]} | {rows['path'][i]} | {rows['status'][i]} | "
-                f"{int(all_lat_ms[i])} | {rows['client'][i]}"
+                f"{int(all_lat_ms[i])} | {rows['client'][i]} | {sid[int(rows['session'][i])]}"
             )
     else:
         width = len(str(max(n_sessions, 1)))

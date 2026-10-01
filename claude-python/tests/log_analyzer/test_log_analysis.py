@@ -122,11 +122,10 @@ def test_outputs_follow_contract_and_are_deterministic(tmp_path: Path) -> None:
 
 
 def test_real_backend_log_think_time() -> None:
-    real = Path(__file__).resolve().parents[3] / "backend-java" / "trafico.log"
-    if not real.exists():
-        pytest.skip("no está backend-java/trafico.log")
+    # Las 3 primeras líneas de la fixture son las del trafico.log real del backend Javalin
     cfg = load_parser_config("auto")
-    req = analyze(read_logs([real], cfg), config=cfg, endpoints=ENDPOINTS).requests
-    assert req["matched"].all()
+    req = analyze(read_logs([LOGS / "trafico_sample.log"], cfg), config=cfg, endpoints=ENDPOINTS).requests
+    real = req[req["client_id"] == "user_001"].sort_values("seq")
+    assert real["matched"].all() and len(real) == 3
     # inicio del ingreso (38.792938 - 0.111) menos fin de la consulta de saldo (25.242960900)
-    assert req["think_time_ms"].iloc[1] == pytest.approx(13438.9771, abs=1e-3)
+    assert real["think_time_ms"].iloc[1] == pytest.approx(13438.9771, abs=1e-3)

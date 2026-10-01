@@ -39,6 +39,20 @@ def test_synthetic_matches_its_ground_truth(tmp_path: Path) -> None:
         assert start[endpoint] / total == pytest.approx(p, abs=0.03)
 
 
+def test_synthetic_pipe_has_session_column(tmp_path: Path) -> None:
+    lines, truth = generate_synthetic_logs(days=1, sessions_per_day=200)
+    fields = [line.split(" | ") for line in lines]
+    assert all(len(f) == 7 for f in fields)
+    assert all(len(f[6]) == 32 and int(f[6], 16) >= 0 for f in fields)  # como la cookie MORFEO_SID
+    log = tmp_path / "s.log"
+    log.write_text("\n".join(lines) + "\n")
+    cfg = load_parser_config("auto")
+    result = analyze(read_logs([log], cfg), config=cfg)
+    assert result.summary["input"]["session_source"] == "session_id"
+    # una sesión por sesión simulada y otra por cada petición de ruido (cookie nueva, como el servidor)
+    assert result.summary["totals"]["sessions"] == truth["sessions"] + truth["noise_requests"]
+
+
 def test_cli_synth_and_analyze(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log = tmp_path / "logs" / "trafico.log"
     truth = tmp_path / "truth.json"
