@@ -61,8 +61,7 @@ hay logs reales suficientes; ver [synth-logs](#synth-logs-logs-de-prueba)):
 
 ```bash
 morfeo synth-logs --days 7 -o logs/trafico.log
-morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs logs \
-    --out-dir build --tz Europe/Madrid --holdout 0.3
+morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs logs --out-dir build --tz Europe/Madrid --holdout 0.3
 ls build
 ```
 
@@ -84,6 +83,8 @@ Validación del modelo de tráfico
 
 analysis.json  endpoints.json  profile.json  requests.csv  validation.json
 ```
+
+Los comandos van en una sola línea. Si los partís en varias, en Linux y Mac se termina la línea con `\`, pero en PowerShell se usa `` ` `` (acento grave). Un `\` suelto en PowerShell es la raíz del disco.
 
 `--tz` es la zona horaria en la que se calcula la curva por hora. Los logs
 suelen estar en UTC y los usuarios viven en hora local. `--holdout 0.3`
@@ -213,8 +214,7 @@ Sirve para comprobar un modelo con otros logs, por ejemplo de otra semana.
 ### synth-logs: logs de prueba
 
 ```bash
-morfeo synth-logs --days 7 --sessions-per-day 400 --format pipe -o logs/trafico.log \
-    --ground-truth logs/verdad.json
+morfeo synth-logs --days 7 --sessions-per-day 400 --format pipe -o logs/trafico.log --ground-truth logs/verdad.json
 ```
 
 Genera logs con el mismo formato que `trafico.log`, o en JSON lines con
