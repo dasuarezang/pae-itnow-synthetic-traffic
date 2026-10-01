@@ -44,7 +44,7 @@ def test_sample_sessions_follow_matrix(tm: SimpleNamespace) -> None:
 def test_in_sample_validation_passes(requests_df: pd.DataFrame) -> None:
     report = validate(train(requests_df), requests_df)
     assert report["reference"] == "in-sample"
-    assert report["n_synthetic_sessions"] == report["n_real_sessions"]
+    assert report["n_synthetic_sessions"] == max(10_000, report["n_real_sessions"])
     assert all(report["verdict"].values()), report
     # la cadena de Markov capta el orden; el modelo sin memoria no
     mk, bl = report["transition_diff"]["markov"], report["transition_diff"]["baseline"]
@@ -131,3 +131,11 @@ def test_cli_validate_excludes_unmatched_like_train(requests_df: pd.DataFrame, t
                  "--keep-unmatched"]) == 0
     kept = read_json(tmp_path / "k.json")["transition_diff"]["markov"]["max_abs"]
     assert filtered < 0.2 < kept  # sin filtro aparecen estados que el modelo no conoce
+
+
+def test_small_real_sample_verdict_is_stable(tm: SimpleNamespace) -> None:
+    # Con pocas sesiones reales, el veredicto no debe depender de la semilla del muestreo sintético
+    df = tm.simulate(150, seed=9)
+    profile = train(df)
+    tvs = [validate(profile, df, seed=s)["transition_diff"]["markov"]["weighted_tv"] for s in (1, 2, 3)]
+    assert max(tvs) - min(tvs) < 0.01 and max(tvs) < 0.02

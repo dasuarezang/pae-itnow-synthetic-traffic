@@ -69,15 +69,15 @@ Salida:
 
 ```
 scan: 4 endpoints en build/endpoints.json
-analyze: 10173 peticiones, 2919 sesiones, 199 sin endpoint, en build/analysis.json
+analyze: 10173 peticiones, 2999 sesiones, 199 sin endpoint, en build/analysis.json
 train: 4 endpoints (199 peticiones sin endpoint excluidas) en build/profile.json
 Validación del modelo de tráfico
-  Referencia: sesiones reservadas (holdout), 840 sesiones reales y 840 sintéticas (semilla 42)
-  Tiempo de espera, KS: D = 0.034, p = 0.1725 (2034 reales, 2141 sintéticos)
-  Peticiones por sesión, KS: D = 0.024, p = 0.9694
-  Matriz de transición, Markov: TV ponderada = 0.031, diferencia máxima = 0.098
-  Matriz de transición, base sin memoria: TV ponderada = 0.288, diferencia máxima = 0.296
-  Mezcla de endpoints, TV: Markov 0.009, base 0.016
+  Referencia: sesiones reservadas (holdout), 840 sesiones reales y 10000 sintéticas (semilla 42)
+  Tiempo de espera, KS: D = 0.016, p = 0.7309 (2034 reales, 25861 sintéticos)
+  Peticiones por sesión, KS: D = 0.030, p = 0.4755
+  Matriz de transición, Markov: TV ponderada = 0.024, diferencia máxima = 0.070
+  Matriz de transición, base sin memoria: TV ponderada = 0.284, diferencia máxima = 0.310
+  Mezcla de endpoints, TV: Markov 0.006, base 0.005
   Umbrales: D <= 0.1, TV ponderada <= 0.05
   Veredicto: tiempos de espera correcto, longitud de sesión correcto, transiciones correcto
 
@@ -110,7 +110,7 @@ morfeo scan app.jar -o endpoints.json
 ```
 
 ```
-4 endpoints (4 javalin) en endpoints.json
+4 endpoints (4 spring) en endpoints.json
 ```
 
 El escáner lee el bytecode sin ejecutar la aplicación. Qué reconoce:
@@ -126,7 +126,7 @@ El escáner lee el bytecode sin ejecutar la aplicación. Qué reconoce:
   - Anotaciones heredadas de interfaces, que es como genera el código
     OpenAPI generator.
   - El context-path de `application.properties` o `application.yml`.
-- Javalin (la aplicación del equipo): rutas `app.get("/ruta", ...)`,
+- Javalin (la primera versión del backend del equipo lo usaba): rutas `app.get("/ruta", ...)`,
   `ApiBuilder`, y `ctx.bodyAsClass(...)` dentro del handler.
 - DTO:
   - Campos, records y herencia.
@@ -149,7 +149,7 @@ morfeo analyze logs/ --endpoints endpoints.json --tz Europe/Madrid -o out
 ```
 
 ```
-Peticiones: 10173 en 2919 sesiones de 373 clientes
+Peticiones: 10173 en 2999 sesiones de 373 clientes
 Periodo: 2026-09-20T22:18:33.736092Z a 2026-09-27T21:29:25.483561Z (601851.747469 s)
 Peticiones por segundo: media 0.016903, media en segundos con tráfico 1.014864, pico 3
 Endpoints más frecuentes:
@@ -217,7 +217,7 @@ Sirve para comprobar un modelo con otros logs, por ejemplo de otra semana.
 morfeo synth-logs --days 7 --sessions-per-day 400 --format pipe -o logs/trafico.log --ground-truth logs/verdad.json
 ```
 
-Genera logs con el mismo formato que `trafico.log`, o en JSON lines con
+Genera logs con el mismo formato que `trafico.log`, con sus 7 columnas (cada sesión lleva un id de 32 caracteres hexadecimales, como la cookie del servidor), o en JSON lines con
 `--format jsonl`. El escenario `bank` imita la aplicación del equipo: picos
 por la mañana y por la tarde, errores 400 por fondos insuficientes y 404 de
 bots. `--ground-truth` guarda los parámetros usados, para comprobar que el
@@ -232,9 +232,11 @@ tráfico para cualquier otra aplicación escaneada. La semilla por defecto es
 | Formato | Ejemplo de línea | El timestamp es |
 |---|---|---|
 | `jsonl` | `{"timestamp": "2026-09-28T10:00:00Z", "session_id": "s1", "method": "GET", "path": "/api/saldo/user_001", "status": 200, "latency_ms": 20, "message": "ok"}` | el inicio |
-| `pipe` | `2026-09-28T15:10:25.242960900Z \| GET \| /api/saldo/user_001 \| 200 \| 53 \| user_001` | el fin (así lo escribe el backend) |
+| `pipe` | `2026-10-01T09:25:34.548091Z \| POST \| /api/retirada \| 400 \| 0.734 \| user_002 \| 4ce89f0ec4024fdb9d390429d50db6a6` | el fin (así lo escribe el backend) |
 | `clf` | `10.0.0.1 - - [28/Sep/2026:12:00:00 +0200] "GET /a HTTP/1.1" 200 512 "-" "curl" 0.015` | el inicio |
 | `regex` | cualquiera, con una expresión regular | configurable |
+
+El formato `pipe` es el `trafico.log` del backend: `TIMESTAMP | METODO | RUTA | STATUS | MS | ID_CLIENTE | ID_SESION`. La 7.ª columna es el id de la cookie `MORFEO_SID` del servidor, y con ella las sesiones salen del log (`"session_source": "session_id"` en `analysis.json`). También se aceptan las líneas de 6 columnas de los logs antiguos, sin sesión: entonces se agrupa por cliente con el corte de 30 minutos. Las dos variantes se leen sin `--config`, incluso mezcladas en la misma carpeta.
 
 `jsonl` acepta también `client_id`. `clf` es el formato de Apache y Nginx; el
 último campo, opcional, es el tiempo de respuesta en segundos.
@@ -271,7 +273,7 @@ Todas las opciones:
 |---|---|---|
 | `fields` | nombre del campo en el log, con punto para anidados | los del formato jsonl |
 | `pattern` | regex con grupos `timestamp`, `method`, `path`, `status`, `latency_ms`, `client_id`, `session_id`, `message` | |
-| `pipe_columns`, `delimiter` | orden de columnas del formato pipe (`_` ignora una) y separador | las de `trafico.log`, `\|` |
+| `pipe_columns`, `delimiter` | orden de columnas del formato pipe (`_` ignora una) y separador. Si se fija, se exige ese número de columnas | las 7 de `trafico.log` (la última, opcional), `\|` |
 | `timestamp_is` | `start` o `end` de la petición | según el formato |
 | `timestamp_format` | `null` (ISO 8601), `epoch_s`, `epoch_ms` o formato `strftime` | `null` |
 | `input_timezone` | zona de los timestamps sin zona | `UTC` |
@@ -303,7 +305,7 @@ Un endpoint en `endpoints.json`:
   "method": "POST",
   "path": "/api/ingreso",
   "path_regex": "^/api/ingreso$",
-  "framework": "javalin",
+  "framework": "spring",
   "consumes": ["application/json"],
   "params": [],
   "body": {
@@ -343,8 +345,10 @@ Una hora de la curva:
 
 ## 6. Cómo leer el informe de validación
 
-La validación genera con el modelo tantas sesiones como sesiones reales hay y
-las compara con las reales.
+La validación genera con el modelo 10.000 sesiones sintéticas (o tantas como
+reales, si hay más) y las compara con las reales. Usar muchas sesiones
+sintéticas hace que el resultado no dependa de la suerte del sorteo, también
+cuando hay pocas sesiones reales.
 
 | Línea | Qué mide | Bien si |
 |---|---|---|
@@ -366,7 +370,7 @@ peticiones no aporta información y los endpoints se pueden elegir según su pes
 | Decisión | Alternativas | Motivo |
 |---|---|---|
 | Leer el bytecode con un parser propio del formato `.class` | `javap -v -p` por subprocess; librería `jawa` | No necesita JDK para ejecutarse y no depende del texto de `javap`, que está pensado para personas. Lee las 4.652 clases del jar del backend en 3 s. Un test compara sus anotaciones con las de `javap` en todas las clases de ejemplo |
-| Detector de Javalin además de Spring | solo Spring | La aplicación del equipo es Javalin. Sin él, el pipeline no se puede probar con ella |
+| Detector de Javalin además de Spring | solo Spring | La primera versión del backend era Javalin y otras aplicaciones lo usan. El backend actual es Spring Boot 3 y lo lee el detector de Spring |
 | Heredar mappings de interfaces y superclases | solo anotaciones de la propia clase | OpenAPI generator pone las anotaciones en interfaces (por ejemplo en spring-petclinic-rest). Spring las hereda igual |
 | Campos de formulario obligatorios solo con `@Valid` | usar siempre `@NotBlank` y similares | Sin `@Valid`, Spring no valida y el campo puede faltar |
 | Detección automática del formato de log y configuración en JSON | un único formato fijo | El backend escribe un formato propio y otras aplicaciones usarán JSON lines o el formato de Nginx |
@@ -411,7 +415,7 @@ peticiones no aporta información y los endpoints se pueden elegir según su pes
 python -m pytest
 ```
 
-Son 81 tests y tardan unos 20 s. Los del escáner compilan con `javac` una app
+Son 89 tests y tardan unos 20 s. Los del escáner compilan con `javac` una app
 Spring de ejemplo, una app Javalin y un war, y montan los jars igual que
 Spring Boot. Si no hay JDK instalado, esos tests se saltan. El test de
 integración ejecuta `morfeo generate` sobre el jar real del backend.

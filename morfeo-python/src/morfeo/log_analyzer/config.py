@@ -33,7 +33,13 @@ CANONICAL_FIELDS: tuple[str, ...] = (
 REQUIRED_FIELDS: tuple[str, ...] = ("timestamp", "method", "path", "status")
 IGNORED_COLUMN = "_"
 
-DEFAULT_PIPE_COLUMNS: tuple[str, ...] = ("timestamp", "method", "path", "status", "latency_ms", "client_id")
+# trafico.log del backend: TIMESTAMP | METODO | RUTA | STATUS | MS | CLIENTE | SESION.
+# Con las columnas por defecto, la última (session_id) es opcional: los logs
+# antiguos de 6 columnas se siguen leyendo, sin sesión.
+DEFAULT_PIPE_COLUMNS: tuple[str, ...] = (
+    "timestamp", "method", "path", "status", "latency_ms", "client_id", "session_id",
+)
+OPTIONAL_LAST_PIPE_COLUMN = "session_id"
 DEFAULT_MISSING_CLIENT_VALUES: tuple[str, ...] = ("UNKNOWN", "-", "")
 
 LATENCY_UNITS: dict[str, float] = {"ms": 1.0, "s": 1000.0, "us": 0.001}
@@ -66,7 +72,9 @@ class ParserConfig:
       anidadas con punto (``"http.method"``).
     - ``pattern``: expresión regular con grupos con nombre canónico (regex y clf).
     - ``pipe_columns`` y ``delimiter``: orden de columnas y separador del
-      formato pipe. ``"_"`` marca una columna que se ignora.
+      formato pipe. ``"_"`` marca una columna que se ignora. Con las columnas
+      por defecto se aceptan líneas de 7 campos (con ``session_id``) y de 6
+      (sin él); si el usuario fija ``pipe_columns``, se exige ese número.
     - ``timestamp_is``: ``start`` o ``end`` de la petición.
     - ``timestamp_format``: ``None`` (ISO 8601), ``epoch_s``, ``epoch_ms`` o
       un formato strftime.

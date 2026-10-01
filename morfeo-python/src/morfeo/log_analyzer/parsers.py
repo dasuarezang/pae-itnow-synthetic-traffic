@@ -36,6 +36,7 @@ from morfeo.log_analyzer.config import (
     detect_format,
     IGNORED_COLUMN,
     LATENCY_UNITS,
+    OPTIONAL_LAST_PIPE_COLUMN,
     ParserConfig,
     resolve_auto,
 )
@@ -259,9 +260,20 @@ def _parse_pipe(lines: pd.Series, config: ParserConfig) -> tuple[pd.DataFrame, p
     cols = list(config.pipe_columns)
     delim = config.delimiter
     names = [f"c{i}" for i in range(len(cols))]
-    ok = (lines.str.count(re.escape(delim)) == len(cols) - 1).to_numpy()
+    separators = lines.str.count(re.escape(delim))
+    ok = (separators == len(cols) - 1).to_numpy()
+    # Columnas por defecto: una línea sin la última columna (session_id) es un
+    # log antiguo de 6 campos. Se completa con un campo vacío y queda sin sesión.
+    optional_last = "pipe_columns" not in config.user_fields and cols[-1] == OPTIONAL_LAST_PIPE_COLUMN
+    if optional_last:
+        short = (separators == len(cols) - 2).to_numpy()
+        if short.any():
+            lines = lines.copy()
+            lines[short] = lines[short] + delim
+            ok = ok | short
     reason = _no_reason(len(lines), lines.index)
-    reason[~ok] = f"se esperaban {len(cols)} campos separados por {delim!r}"
+    expected = f"{len(cols) - 1} o {len(cols)}" if optional_last else str(len(cols))
+    reason[~ok] = f"se esperaban {expected} campos separados por {delim!r}"
     if ok.any():
         # El motor C de read_csv parte las columnas mucho más rápido que
         # str.split en pandas sin pyarrow. Todas las líneas que llegan aquí

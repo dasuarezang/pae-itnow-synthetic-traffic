@@ -109,6 +109,27 @@ Subconjunto de JSON Schema con campos propios:
 | `truncated` | `true` si se alcanzó la profundidad máxima |
 | `unresolved` | `true` si la clase no está en el jar |
 
+## 1b. trafico.log (backend, entrada de log_analyzer)
+
+Formato `pipe` que escribe el backend Spring Boot, una línea por petición:
+
+```
+TIMESTAMP_ISO8601 | METODO_HTTP | ENDPOINT | STATUS_CODE | TIEMPO_MS | ID_CLIENTE | ID_SESION
+2026-10-01T09:25:34.548091Z | POST | /api/retirada | 400 | 0.734 | user_002 | 4ce89f0ec4024fdb9d390429d50db6a6
+```
+
+- `TIMESTAMP_ISO8601`: **fin** de la petición, en UTC, con microsegundos.
+- `TIEMPO_MS`: latencia en milisegundos con 3 decimales.
+- `ID_CLIENTE`: `UNKNOWN` si no hay.
+- `ID_SESION`: cookie `MORFEO_SID` del servidor, 32 caracteres hexadecimales.
+  Caduca tras 30 minutos sin peticiones. Una petición sin cookie recibe un id
+  nuevo, así que un cliente sin gestión de cookies (por ejemplo JMeter sin
+  *HTTP Cookie Manager*) genera una sesión por petición.
+
+Las líneas de 6 columnas (sin `ID_SESION`, versión anterior del backend) se
+siguen aceptando con la configuración por defecto: se agrupan por cliente con
+el corte por inactividad. Si se fija `pipe_columns`, se exige ese número.
+
 ## 2. requests.csv (log_analyzer)
 
 Una fila por petición, ordenada por `(session_id, seq)`. Columnas en este

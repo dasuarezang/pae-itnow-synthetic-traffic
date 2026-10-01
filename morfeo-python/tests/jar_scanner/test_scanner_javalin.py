@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from morfeo.cli import main
-from morfeo.common import read_json
 from morfeo.jar_scanner import scan_jar
-
-BACKEND_JAR = Path(__file__).resolve().parents[3] / "backend-java" / "target" / "bank-api-stress.jar"
-
 
 def params(endpoint: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     return {(p["name"], p["in"]): p for p in endpoint["params"]}
@@ -58,22 +53,6 @@ def test_javalin_fixture(jars: Any) -> None:
 @pytest.mark.javac
 def test_no_javalin_flag(jars: Any) -> None:
     assert scan_jar(jars.javalin, detect_javalin=False)["endpoints"] == []
-
-
-@pytest.mark.skipif(not BACKEND_JAR.exists(), reason="no está el jar del backend")
-def test_backend_jar(tmp_path: Any) -> None:
-    out = tmp_path / "endpoints.json"
-    assert main(["scan", str(BACKEND_JAR), "-o", str(out)]) == 0
-    doc = read_json(out)
-    e = {x["id"]: x for x in doc["endpoints"]}
-    assert set(e) == {"GET /api/saldo/{id}", "POST /api/ingreso", "POST /api/retirada", "POST /api/usuario/crear"}
-    assert params(e["GET /api/saldo/{id}"])[("id", "path")]["required"] is True
-    for key in ("POST /api/ingreso", "POST /api/retirada"):
-        assert e[key]["body"]["java_type"] == "com.example.bankapi.dto.MovimientoRequest"
-        assert e[key]["body"]["example"] == {"id": "string", "cantidad": 1.0}
-    crear = e["POST /api/usuario/crear"]["body"]["schema"]["properties"]
-    assert crear["saldo_inicial"]["format"] == "decimal"  # renombrado por @JsonProperty
-    assert doc["jar"]["class_versions"] == {"min": 61, "max": 61}
 
 
 def test_cli_reports_bad_jar(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from morfeo.cli import main
+from morfeo.common import read_json
 from morfeo.jar_scanner import scan_jar
 from morfeo.jar_scanner.appconfig import AppConfig
 from morfeo.jar_scanner.classfile import ClassFile, parse_class
@@ -13,7 +16,7 @@ from morfeo.jar_scanner.model import Endpoint
 from morfeo.jar_scanner.scanner import write_endpoints
 from morfeo.jar_scanner.spring import BinderRules, SpringScanner
 
-pytestmark = pytest.mark.javac
+BACKEND_JAR = Path(__file__).resolve().parents[3] / "backend-java" / "target" / "bank-api-stress.jar"
 
 EXPECTED_IDS = {
     "GET /api/accounts",
@@ -63,6 +66,7 @@ def params(endpoint: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     return {(p["name"], p["in"]): p for p in endpoint["params"]}
 
 
+@pytest.mark.javac
 def test_endpoint_ids(doc: dict[str, Any]) -> None:
     assert {e["id"] for e in doc["endpoints"]} == EXPECTED_IDS
     assert doc["jar"]["layout"] == "spring-boot"
@@ -73,6 +77,7 @@ def test_endpoint_ids(doc: dict[str, Any]) -> None:
     assert keys == sorted(keys)
 
 
+@pytest.mark.javac
 def test_request_params(doc: dict[str, Any]) -> None:
     e = by_id(doc)
     p = params(e["GET /api/accounts"])
@@ -94,6 +99,7 @@ def test_request_params(doc: dict[str, Any]) -> None:
     assert status["enum"] == ["active", "blocked", "CLOSED"]
 
 
+@pytest.mark.javac
 def test_request_mapping_variants(doc: dict[str, Any]) -> None:
     e = by_id(doc)
     assert any("cualquier método" in n for n in e["ANY /api/accounts/ping"]["notes"])
@@ -104,6 +110,7 @@ def test_request_mapping_variants(doc: dict[str, Any]) -> None:
     assert any("!debug" in n for n in rates["notes"])
 
 
+@pytest.mark.javac
 def test_body_and_dto(doc: dict[str, Any]) -> None:
     e = by_id(doc)
     body = e["POST /api/accounts"]["body"]
@@ -128,6 +135,7 @@ def test_body_and_dto(doc: dict[str, Any]) -> None:
     assert transfer["example"]["currency"] == "AAA" and transfer["example"]["amount"] == 0.01
 
 
+@pytest.mark.javac
 def test_inherited_mappings(doc: dict[str, Any]) -> None:
     e = by_id(doc)
     # anotaciones en la interfaz (estilo OpenAPI) con placeholder resuelto a /v2
@@ -148,12 +156,14 @@ def test_inherited_mappings(doc: dict[str, Any]) -> None:
     assert e["POST /v2/cards/import"]["body"]["schema"]["type"] == "array"
 
 
+@pytest.mark.javac
 def test_overloaded_handlers_are_kept_apart(doc: dict[str, Any]) -> None:
     e = by_id(doc)
     assert set(params(e["GET /search/by-id/{id}"])) == {("id", "path")}
     assert set(params(e["GET /search/by-name"])) == {("name", "query")}
 
 
+@pytest.mark.javac
 def test_forms(doc: dict[str, Any]) -> None:
     e = by_id(doc)
     create = e["POST /customers/new"]
@@ -172,6 +182,7 @@ def test_forms(doc: dict[str, Any]) -> None:
     assert e["GET /customers/new"]["params"] == []  # Model se ignora
 
 
+@pytest.mark.javac
 def test_form_skips_object_collections(jars: Any) -> None:
     def loader(internal: str) -> ClassFile | None:
         p = jars.spring_classes / f"{internal}.class"
@@ -185,6 +196,7 @@ def test_form_skips_object_collections(jars: Any) -> None:
     assert {"holder_name", "branch", "limits"} <= names
 
 
+@pytest.mark.javac
 def test_parameter_names_without_parameters_flag(jars: Any, doc: dict[str, Any]) -> None:
     lvt = scan_jar(jars.spring_boot_lvt)
     assert [e["params"] for e in lvt["endpoints"]] == [e["params"] for e in doc["endpoints"]]
@@ -196,11 +208,13 @@ def test_parameter_names_without_parameters_flag(jars: Any, doc: dict[str, Any])
     assert ("X-Request-Id", "header") in params(bare["GET /api/accounts/{id:\\d+}"])
 
 
+@pytest.mark.javac
 def test_bare_build_warns(jars: Any) -> None:
     warnings = scan_jar(jars.spring_boot_bare)["warnings"]
     assert any("-parameters" in w for w in warnings)
 
 
+@pytest.mark.javac
 def test_context_path_and_war(jars: Any) -> None:
     ctx = scan_jar(jars.spring_boot_context)
     assert ctx["context_path"] == "/bank"
@@ -213,6 +227,7 @@ def test_context_path_and_war(jars: Any) -> None:
     assert "GET /shop/app/api/accounts" in by_id(war)
 
 
+@pytest.mark.javac
 def test_deterministic_output(jars: Any, tmp_path: Any) -> None:
     a = write_endpoints(scan_jar(jars.spring_boot), tmp_path / "a.json")
     b = write_endpoints(scan_jar(jars.spring_boot), tmp_path / "b.json")
@@ -220,6 +235,7 @@ def test_deterministic_output(jars: Any, tmp_path: Any) -> None:
     assert str(tmp_path) not in a.read_text()
 
 
+@pytest.mark.javac
 def test_corrupt_nested_jar_is_a_warning(jars: Any, tmp_path: Any) -> None:
     import zipfile
 
@@ -238,3 +254,22 @@ def test_binder_rules_patterns() -> None:
     assert rules.accepts("name") and rules.accepts("addressLine1")
     assert not rules.accepts("id") and not rules.accepts("addressSecret")
     assert BinderRules().accepts("cualquiera")
+
+
+@pytest.mark.skipif(not BACKEND_JAR.exists(), reason="compila antes el backend: cd backend-java && mvn clean package -DskipTests")
+def test_backend_jar(tmp_path: Any) -> None:
+    """Jar del backend del equipo: Spring Boot 3 con Java 21 (major version 65)."""
+    out = tmp_path / "endpoints.json"
+    assert main(["scan", str(BACKEND_JAR), "-o", str(out)]) == 0
+    doc = read_json(out)
+    assert doc["frameworks"] == ["spring"]
+    assert doc["jar"]["layout"] == "spring-boot"
+    assert doc["jar"]["class_versions"] == {"min": 65, "max": 65}
+    e = by_id(doc)
+    assert set(e) == {"GET /api/saldo/{id}", "POST /api/ingreso", "POST /api/retirada", "POST /api/usuario/crear"}
+    assert params(e["GET /api/saldo/{id}"])[("id", "path")]["required"] is True
+    for key in ("POST /api/ingreso", "POST /api/retirada"):
+        assert e[key]["body"]["java_type"] == "com.example.bankapi.dto.MovimientoRequest"
+        assert e[key]["body"]["example"] == {"id": "string", "cantidad": 1.0}
+    crear = e["POST /api/usuario/crear"]["body"]["schema"]["properties"]
+    assert crear["saldo_inicial"]["format"] == "decimal"  # renombrado por @JsonProperty

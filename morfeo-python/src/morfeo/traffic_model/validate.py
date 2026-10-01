@@ -1,6 +1,7 @@
 """Validación del modelo con sesiones sintéticas (docs/contracts.md, sección 5).
 
-Se generan tantas sesiones como sesiones reales hay en la referencia, con la
+Se generan al menos MIN_SYNTHETIC_SESSIONS sesiones (o tantas como reales, si
+hay más), con la
 cadena de Markov y con el modelo base, y se comparan con las reales:
 
 - KS de dos muestras en tiempos de espera y en número de peticiones por sesión.
@@ -23,6 +24,11 @@ from morfeo.traffic_model.ks import ks_2samp
 from morfeo.traffic_model.markov import Counts, Matrix, count_from_requests, count_from_sequences, sample_sessions
 
 KS_THRESHOLD = 0.1
+# Con tantas sesiones sintéticas como reales, el ruido de la muestra sintética
+# pesaba en el veredicto: con 155 sesiones reales la TV ponderada iba de 0,031 a
+# 0,068 según la semilla. Con 10.000 queda en 0,005 y el veredicto mide modelo
+# frente a realidad.
+MIN_SYNTHETIC_SESSIONS = 10_000
 TV_THRESHOLD = 0.05
 
 
@@ -118,7 +124,7 @@ def validate(
     real_counts = count_from_requests(requests)
     real_lengths = requests.groupby("session_id").size().to_numpy()
     real_think = requests["think_time_ms"].dropna().to_numpy(dtype=float)
-    n = int(n_sessions) if n_sessions is not None else int(real_lengths.size)
+    n = int(n_sessions) if n_sessions is not None else max(MIN_SYNTHETIC_SESSIONS, int(real_lengths.size))
     max_length = max(1000, 3 * int(profile["session_length"]["requests"].get("max") or 0))
 
     markov = sample_sessions(profile["transition_matrix"], n, rng, max_length=max_length)
