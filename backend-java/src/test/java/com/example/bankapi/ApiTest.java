@@ -130,6 +130,9 @@ class ApiTest {
         assertEquals(400, enviar("/api/usuario/crear", "null").statusCode());
         assertEquals(404, get("/ruta/que/no/existe").statusCode());
         assertEquals(405, get("/api/ingreso").statusCode());
+        assertEquals(415, http.send(HttpRequest.newBuilder(uri("/api/ingreso"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"user_001\",\"cantidad\":1}")).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
 
         HttpResponse<String> r = enviar("/api/ingreso", "{esto no es json");
         assertFalse(r.body().contains("Unexpected character"), "no debe filtrar el detalle interno: " + r.body());
