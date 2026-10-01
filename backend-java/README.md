@@ -117,12 +117,10 @@ Reglas que no se deben romper sin avisar al `log_analyzer`:
   si no hay (por ejemplo, rutas inexistentes).
 - Fichero en UTF-8.
 
-Para leerlo con MORFEO mientras su formato `pipe` por defecto siga siendo de 6
-columnas:
+MORFEO lo lee directamente (formato `pipe`, que acepta 6 y 7 columnas):
 
 ```bash
-morfeo analyze trafico.log --config backend-java/morfeo-parser.json -o out
-morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.log     --log-config backend-java/morfeo-parser.json --out-dir build
+morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.log --out-dir build
 ```
 
 Para generar tráfico real contra la API, ver [`simulador-usuarios`](../simulador-usuarios/README.md).

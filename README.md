@@ -19,7 +19,7 @@ sus usuarios.
 |---------|--------|----------|
 | [`backend-java`](backend-java/README.md) | La aplicación de referencia: una API bancaria que escribe `trafico.log` | Java 21, Spring Boot 3 |
 | [`simulador-usuarios`](simulador-usuarios/README.md) | Genera tráfico HTTP real contra la API, imitando a usuarios | Java 21 |
-| `claude-python` (rama `python-pandas`) | Bloque de procesamiento: escanea el jar, analiza los logs y entrena el modelo de tráfico | Python |
+| [`claude-python`](claude-python/README.md) | Bloque de procesamiento: escanea el jar, analiza los logs y entrena el modelo de tráfico | Python |
 | `inyeccion-jmeter` | Plan JMeter construido a partir del modelo | (pendiente) |
 | `orquestador-python`, `infraestructura` | Orquestación y despliegue (Docker) | (pendiente) |
 
@@ -41,11 +41,10 @@ cd simulador-usuarios
 mvn clean package
 java -jar target/simulador-usuarios.jar --duracion 24h --zona Europe/Madrid
 
-# 3. Del log al modelo (bloque Python, rama python-pandas)
+# 3. Del log al modelo (bloque Python)
 cd claude-python
 morfeo generate --jar ../backend-java/target/bank-api-stress.jar \
     --logs ../backend-java/trafico.log \
-    --log-config ../backend-java/morfeo-parser.json \
     --out-dir build --tz Europe/Madrid
 ```
 
@@ -131,11 +130,11 @@ mvn test    # en backend-java o en simulador-usuarios
 
 ### Comprobación con el bloque Python
 
-Se ha pasado la suite de `claude-python` (rama `python-pandas`) con el jar
-nuevo: 79 tests correctos, 2 saltados y 1 fallo esperado (ver más abajo). Una
-simulación de 3 minutos dio 513 peticiones y 513 líneas de log. `morfeo generate`
-reconstruye las sesiones desde `session_id`, detecta los 4 endpoints y la
-validación del modelo queda dentro de los umbrales.
+`claude-python` está integrado en esta rama y adaptado al backend nuevo (J-001 y
+P-001 en `coordinacion/`). Con el jar compilado pasan sus 89 tests. Una
+simulación de 3 minutos dio 527 peticiones y 527 líneas de log. `morfeo generate`,
+sin ninguna configuración extra, reconstruye las sesiones desde `session_id`,
+detecta los 4 endpoints y la validación del modelo queda dentro de los umbrales.
 
 ## Contrato con el bloque Python
 
@@ -153,18 +152,11 @@ Lo que lee MORFEO de la parte Java, y que no se debe cambiar sin avisar:
   El timestamp es el **fin** de la petición. Formato completo en el
   [README del backend](backend-java/README.md#log-de-tráfico).
 
-### Pendiente en el bloque Python antes del merge
-
-1. `test_backend_jar` comprueba que el jar es de Java 17 (`class_versions` 61).
-   Con Java 21 es 65. Es lo único que falla de su suite.
-2. El formato `pipe` por defecto espera 6 columnas y el log tiene ahora 7.
-   Mientras no cambie, se lee con `backend-java/morfeo-parser.json`
-   (`--config` en `morfeo analyze`, `--log-config` en `morfeo generate`).
-3. Su README dice que la aplicación del equipo es Javalin.
-
 ### Cambios de comportamiento a tener en cuenta
 
 - Las peticiones `POST` necesitan `Content-Type: application/json`; si falta, la
   API responde 415 (Javalin lo aceptaba).
 - `MAX_THREADS` sustituye a `JETTY_MAX_THREADS`.
 - `/actuator/health` es nuevo; el resto de rutas son las de antes.
+- Los planes JMeter necesitan un *HTTP Cookie Manager*: sin él, cada petición
+  cuenta como una sesión distinta en `trafico.log`.
