@@ -72,7 +72,7 @@ java -jar target/simulador-usuarios.jar --duracion 3m --sesiones-hora 3000 --cur
 ```bash
 cd morfeo-python
 morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs ../backend-java/trafico.log \
-    --log-config ../backend-java/morfeo-parser.json --out-dir build --tz Europe/Madrid
+    --out-dir build --tz Europe/Madrid
 ```
 
 ## Tests
