@@ -122,7 +122,10 @@ columnas:
 
 ```bash
 morfeo analyze trafico.log --config backend-java/morfeo-parser.json -o out
+morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.log     --log-config backend-java/morfeo-parser.json --out-dir build
 ```
+
+Para generar tráfico real contra la API, ver [`simulador-usuarios`](../simulador-usuarios/README.md).
 
 ### Sesiones
 
