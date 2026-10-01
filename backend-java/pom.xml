@@ -4,59 +4,44 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
+    <!-- Spring Boot fija las versiones de Spring, Tomcat, Jackson, Logback y JUnit -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.5.16</version>
+        <relativePath/>
+    </parent>
+
     <groupId>com.example</groupId>
     <artifactId>bank-api-stress</artifactId>
-    <version>1.0.0</version>
+    <version>2.0.0</version>
     <packaging>jar</packaging>
 
     <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
+        <!-- El parent lo traduce a <release>21</release> y compila con -parameters,
+             que es lo que necesita el jar_scanner de MORFEO para leer los nombres de
+             los @PathVariable y @RequestBody. -->
+        <java.version>21</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <javalin.version>6.3.0</javalin.version>
-        <jackson.version>2.17.1</jackson.version>
-        <slf4j.version>2.0.13</slf4j.version>
-        <logback.version>1.5.6</logback.version>
-        <junit.version>5.10.3</junit.version>
-        <mainClass>com.example.bankapi.Main</mainClass>
     </properties>
 
     <dependencies>
-        <!-- Javalin: micro-framework web ultraligero sobre Jetty -->
+        <!-- API REST: Spring MVC sobre Tomcat embebido, con Jackson para el JSON -->
         <dependency>
-            <groupId>io.javalin</groupId>
-            <artifactId>javalin</artifactId>
-            <version>${javalin.version}</version>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
 
-        <!-- Jackson: serialización/deserialización JSON (usada por Javalin y de forma directa
-             en el middleware de logging para extraer el "id" del cuerpo de las peticiones POST) -->
+        <!-- Solo para /actuator/health (healthcheck de Docker). No pasa por el log de
+             tráfico y, al estar en una librería, el jar_scanner no lo cuenta como endpoint. -->
         <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-            <version>${jackson.version}</version>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
-        <!-- SLF4J + Logback: logging estándar de la aplicación / Javalin / Jetty (consola).
-             El log de tráfico de negocio (trafico.log) se gestiona aparte, de forma manual,
-             para no depender de la configuración de ningún framework de logging. -->
         <dependency>
-            <groupId>org.slf4j</groupId>
-            <artifactId>slf4j-api</artifactId>
-            <version>${slf4j.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>ch.qos.logback</groupId>
-            <artifactId>logback-classic</artifactId>
-            <version>${logback.version}</version>
-        </dependency>
-
-        <!-- Tests: JUnit 5. Los tests HTTP levantan la app real en un puerto libre y usan
-             java.net.http.HttpClient, así que no hace falta ninguna otra dependencia. -->
-        <dependency>
-            <groupId>org.junit.jupiter</groupId>
-            <artifactId>junit-jupiter</artifactId>
-            <version>${junit.version}</version>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -64,57 +49,10 @@
     <build>
         <finalName>bank-api-stress</finalName>
         <plugins>
-            <!-- Compilador Java 17 -->
+            <!-- Genera el jar ejecutable (layout BOOT-INF) con todas las dependencias -->
             <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.13.0</version>
-                <configuration>
-                    <release>17</release>
-                </configuration>
-            </plugin>
-
-            <!-- Surefire: ejecuta los tests de JUnit 5 en "mvn package" -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.2.5</version>
-            </plugin>
-
-            <!-- Shade plugin: genera un Fat JAR ejecutable (todas las dependencias embebidas) -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-shade-plugin</artifactId>
-                <version>3.5.3</version>
-                <executions>
-                    <execution>
-                        <phase>package</phase>
-                        <goals>
-                            <goal>shade</goal>
-                        </goals>
-                        <configuration>
-                            <!-- No deja un dependency-reduced-pom.xml suelto en la raíz del módulo -->
-                            <createDependencyReducedPom>false</createDependencyReducedPom>
-                            <transformers>
-                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>${mainClass}</mainClass>
-                                </transformer>
-                                <!-- Fusiona correctamente los ficheros de servicios (necesario para Jetty/Javalin) -->
-                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
-                            </transformers>
-                            <filters>
-                                <filter>
-                                    <artifact>*:*</artifact>
-                                    <excludes>
-                                        <exclude>META-INF/*.SF</exclude>
-                                        <exclude>META-INF/*.DSA</exclude>
-                                        <exclude>META-INF/*.RSA</exclude>
-                                    </excludes>
-                                </filter>
-                            </filters>
-                        </configuration>
-                    </execution>
-                </executions>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
         </plugins>
     </build>

@@ -2,13 +2,18 @@ package com.example.bankapi;
 
 import com.example.bankapi.logging.TrafficLogger;
 import com.example.bankapi.repository.BancoRepository;
-import io.javalin.Javalin;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.math.BigDecimal;
+import java.net.CookieManager;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -18,58 +23,66 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Levanta la aplicación real en un puerto libre, le hace peticiones HTTP y comprueba
- * las respuestas y el trafico.log resultante.
+ * las respuestas y el trafico.log resultante. Cada test arranca un contexto nuevo
+ * (saldos y fichero de log limpios).
  */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 class ApiTest {
 
-    // Formato que espera el log_analyzer de MORFEO (formato "pipe")
+    // Formato que espera el log_analyzer de MORFEO (formato "pipe", 7 columnas)
     private static final Pattern LINEA_LOG = Pattern.compile(
-            "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z \\| [A-Z]+ \\| [^|]+ \\| \\d{3} \\| \\d+\\.\\d{3} \\| [^|]+$");
+            "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z \\| [A-Z]+ \\| [^|]+ \\| \\d{3} \\| \\d+\\.\\d{3} \\| [^|]+ \\| [0-9a-f]{32}$");
 
     @TempDir
-    Path tmp;
+    static Path tmp;
 
-    private Path ficheroLog;
-    private BancoRepository repositorio;
-    private TrafficLogger logger;
-    private Javalin app;
-    private HttpClient http;
-    private String base;
-
-    @BeforeEach
-    void arrancar() {
-        ficheroLog = tmp.resolve("trafico.log");
-        repositorio = new BancoRepository();
-        repositorio.precargarDatos();
-        logger = new TrafficLogger(ficheroLog);
-        app = Main.crearApp(repositorio, logger, 64).start(0);
-        http = HttpClient.newHttpClient();
-        base = "http://localhost:" + app.port();
+    @DynamicPropertySource
+    static void ficheroLogPropio(DynamicPropertyRegistry registro) {
+        // El proveedor se evalúa cada vez que se lee la propiedad: el test pregunta la
+        // ruta al propio logger (getFichero()) en lugar de leerla otra vez
+        registro.add("trafico.log.path", () -> tmp.resolve("trafico-" + UUID.randomUUID() + ".log").toString());
     }
 
-    @AfterEach
-    void parar() {
-        app.stop();
-        logger.shutdown();
+    @LocalServerPort
+    int puerto;
+
+    @Autowired
+    BancoRepository repositorio;
+
+    @Autowired
+    TrafficLogger logger;
+
+    private HttpClient http;
+
+    @BeforeEach
+    void cliente() {
+        http = HttpClient.newHttpClient();
+    }
+
+    private URI uri(String ruta) {
+        return URI.create("http://localhost:" + puerto + ruta);
     }
 
     private HttpResponse<String> get(String ruta) throws Exception {
-        return http.send(HttpRequest.newBuilder(URI.create(base + ruta)).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
+        return http.send(HttpRequest.newBuilder(uri(ruta)).GET().build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpRequest post(String ruta, String json) {
-        return HttpRequest.newBuilder(URI.create(base + ruta))
+        return HttpRequest.newBuilder(uri(ruta))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
@@ -79,20 +92,27 @@ class ApiTest {
         return http.send(post(ruta, json), HttpResponse.BodyHandlers.ofString());
     }
 
-    /** Para la app y el logger para que todas las líneas estén en el fichero. */
+    /** Vacía la cola del logger para que todas las líneas estén en el fichero. */
     private List<String> lineasDelLog() throws Exception {
-        app.stop();
         logger.shutdown();
-        return Files.readAllLines(ficheroLog, StandardCharsets.UTF_8);
+        return Files.readAllLines(logger.getFichero(), StandardCharsets.UTF_8);
+    }
+
+    private static String campo(String linea, int n) {
+        return linea.split(" \\| ")[n];
     }
 
     @Test
     void endpointsBasicos() throws Exception {
-        assertEquals(200, get("/api/saldo/user_001").statusCode());
+        HttpResponse<String> saldo = get("/api/saldo/user_001");
+        assertEquals(200, saldo.statusCode());
+        assertEquals("{\"id\":\"user_001\",\"saldo\":1000.00}", saldo.body());
+
         assertEquals(404, get("/api/saldo/nadie").statusCode());
         assertEquals(200, enviar("/api/ingreso", "{\"id\":\"user_001\",\"cantidad\":100.50}").statusCode());
         assertEquals(200, enviar("/api/retirada", "{\"id\":\"user_001\",\"cantidad\":50}").statusCode());
         assertEquals(400, enviar("/api/retirada", "{\"id\":\"user_002\",\"cantidad\":999999}").statusCode());
+        assertEquals(404, enviar("/api/ingreso", "{\"id\":\"nadie\",\"cantidad\":1}").statusCode());
         assertEquals(201, enviar("/api/usuario/crear", "{\"id\":\"user_004\",\"saldo_inicial\":300}").statusCode());
         assertEquals(409, enviar("/api/usuario/crear", "{\"id\":\"user_004\",\"saldo_inicial\":300}").statusCode());
 
@@ -100,16 +120,19 @@ class ApiTest {
     }
 
     @Test
-    void cuerposInvalidosSon400YNo500() throws Exception {
+    void erroresDeFormatoSon4xxYNo500() throws Exception {
         assertEquals(400, enviar("/api/ingreso", "{esto no es json").statusCode());
         assertEquals(400, enviar("/api/ingreso", "").statusCode());
         assertEquals(400, enviar("/api/ingreso", "null").statusCode());
         assertEquals(400, enviar("/api/ingreso", "{\"id\":\"user_001\",\"cantidad\":\"mucho\"}").statusCode());
+        assertEquals(400, enviar("/api/ingreso", "{\"cantidad\":5}").statusCode());
         assertEquals(400, enviar("/api/retirada", "{\"id\":\"user_001\",\"cantidad\":-5}").statusCode());
         assertEquals(400, enviar("/api/usuario/crear", "null").statusCode());
+        assertEquals(404, get("/ruta/que/no/existe").statusCode());
+        assertEquals(405, get("/api/ingreso").statusCode());
 
         HttpResponse<String> r = enviar("/api/ingreso", "{esto no es json");
-        assertTrue(!r.body().contains("Unexpected character"), "no debe filtrar el detalle interno: " + r.body());
+        assertFalse(r.body().contains("Unexpected character"), "no debe filtrar el detalle interno: " + r.body());
     }
 
     @Test
@@ -126,12 +149,54 @@ class ApiTest {
         for (String linea : lineas) {
             assertTrue(LINEA_LOG.matcher(linea).matches(), "línea fuera de formato: " + linea);
         }
-        assertTrue(lineas.get(0).contains("| GET | /api/saldo/user_001 | 200 |"), lineas.get(0));
-        assertTrue(lineas.get(0).endsWith("| user_001"), lineas.get(0));
-        assertTrue(lineas.get(2).contains("| POST | /api/ingreso | 400 |"), lineas.get(2));
-        assertTrue(lineas.get(3).contains("| 404 |") && lineas.get(3).endsWith("| UNKNOWN"), lineas.get(3));
-        assertTrue(lineas.get(4).contains("| 404 |") && lineas.get(4).endsWith("| x_y_2026-01-01T00:00:00.000000Z _ GET _ /falso _ 200 _ 1.000 _ z"),
-                lineas.get(4));
+        assertEquals("GET | /api/saldo/user_001 | 200", String.join(" | ", campo(lineas.get(0), 1), campo(lineas.get(0), 2), campo(lineas.get(0), 3)));
+        assertEquals("user_001", campo(lineas.get(0), 5));
+        assertEquals("user_002", campo(lineas.get(1), 5));
+        assertEquals("400", campo(lineas.get(2), 3));
+        assertEquals("404", campo(lineas.get(3), 3));
+        assertEquals("UNKNOWN", campo(lineas.get(3), 5));
+        assertEquals("404", campo(lineas.get(4), 3));
+        assertTrue(lineas.get(4).contains("| x_y_2026-01-01T00:00:00.000000Z _ GET _ /falso _ 200 _ 1.000 _ z |"), lineas.get(4));
+    }
+
+    @Test
+    void laSesionSeMantieneConLaCookieYCambiaSinElla() throws Exception {
+        // Un cliente con cookies (como JMeter con HTTP Cookie Manager) mantiene su sesión
+        HttpClient conCookies = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+        HttpResponse<String> primera = conCookies.send(HttpRequest.newBuilder(uri("/api/saldo/user_001")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        String setCookie = primera.headers().firstValue("Set-Cookie").orElse("");
+        assertTrue(setCookie.startsWith("MORFEO_SID="), setCookie);
+        assertTrue(setCookie.contains("Max-Age=1800"), setCookie);
+        assertTrue(setCookie.contains("HttpOnly"), setCookie);
+        conCookies.send(HttpRequest.newBuilder(uri("/api/saldo/user_002")).build(), HttpResponse.BodyHandlers.ofString());
+
+        // Un cliente sin cookies abre una sesión por petición
+        get("/api/saldo/user_001");
+        get("/api/saldo/user_001");
+
+        // Una cookie manipulada se sustituye por una sesión nueva
+        http.send(HttpRequest.newBuilder(uri("/api/saldo/user_001"))
+                .header("Cookie", "MORFEO_SID=abc|def").build(), HttpResponse.BodyHandlers.ofString());
+
+        List<String> sesiones = lineasDelLog().stream().map(l -> campo(l, 6)).toList();
+        assertEquals(5, sesiones.size());
+        assertEquals(sesiones.get(0), sesiones.get(1));
+        assertNotEquals(sesiones.get(1), sesiones.get(2));
+        assertNotEquals(sesiones.get(2), sesiones.get(3));
+        assertTrue(sesiones.get(4).matches("[0-9a-f]{32}"), sesiones.get(4));
+    }
+
+    @Test
+    void elHealthcheckNoApareceEnElLog() throws Exception {
+        HttpResponse<String> salud = get("/actuator/health");
+        assertEquals(200, salud.statusCode());
+        assertTrue(salud.body().contains("UP"), salud.body());
+        get("/api/saldo/user_001");
+
+        List<String> lineas = lineasDelLog();
+        assertEquals(1, lineas.size(), String.join("\n", lineas));
+        assertTrue(lineas.get(0).contains("/api/saldo/user_001"));
     }
 
     @Test

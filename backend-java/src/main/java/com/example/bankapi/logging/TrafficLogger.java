@@ -45,8 +45,10 @@ import java.util.regex.Pattern;
  *     muere: avisa por consola, descarta el lote y vuelve a abrir el fichero.
  *
  * Formato de cada línea (contrato con el log_analyzer de MORFEO, formato "pipe"):
- *   TIMESTAMP_ISO8601 | METODO_HTTP | ENDPOINT | STATUS_CODE | TIEMPO_MS | ID_CLIENTE
+ *   TIMESTAMP_ISO8601 | METODO_HTTP | ENDPOINT | STATUS_CODE | TIEMPO_MS | ID_CLIENTE | ID_SESION
  * El timestamp es el FIN de la petición, en UTC con microsegundos.
+ *
+ * No depende de Spring: es un objeto normal que la aplicación declara como bean.
  */
 public class TrafficLogger {
 
@@ -82,18 +84,19 @@ public class TrafficLogger {
 
     /**
      * Construye una línea con el formato del log de tráfico. Los campos de texto se
-     * sanean: el endpoint y el id de cliente vienen de la petición y podrían traer
-     * '|' o saltos de línea.
+     * sanean: el endpoint, el id de cliente y el de sesión vienen de la petición y
+     * podrían traer '|' o saltos de línea.
      */
     public static String formatear(Instant fin, String metodo, String endpoint, int status,
-                                   double tiempoMs, String idCliente) {
-        return String.format(Locale.ROOT, "%s | %s | %s | %d | %.3f | %s",
+                                   double tiempoMs, String idCliente, String idSesion) {
+        return String.format(Locale.ROOT, "%s | %s | %s | %d | %.3f | %s | %s",
                 FORMATO_TIMESTAMP.format(fin),
                 sanear(metodo),
                 sanear(endpoint),
                 status,
                 tiempoMs,
-                sanear(idCliente));
+                sanear(idCliente),
+                sanear(idSesion));
     }
 
     static String sanear(String valor) {
@@ -111,6 +114,10 @@ public class TrafficLogger {
         if (!cola.offer(linea) && descartadas.getAndIncrement() == 0) {
             System.err.println("Cola de " + fichero + " llena: se empiezan a descartar líneas de tráfico");
         }
+    }
+
+    public Path getFichero() {
+        return fichero;
     }
 
     /** Líneas que no llegaron al fichero (cola llena o error de escritura). */
