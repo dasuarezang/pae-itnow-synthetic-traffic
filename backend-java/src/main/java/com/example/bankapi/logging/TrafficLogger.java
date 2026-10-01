@@ -1,11 +1,22 @@
 package com.example.bankapi.logging;
 
 import java.io.BufferedWriter;
-import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 /**
  * Logger de tráfico ASÍNCRONO y THREAD-SAFE hacia el fichero físico "trafico.log".
@@ -15,8 +26,8 @@ import java.util.concurrent.TimeUnit;
  *     una BlockingQueue. Esta operación es no bloqueante y extremadamente rápida, por lo
  *     que cientos/miles de hilos de petición de JMeter pueden invocarla concurrentemente
  *     sin apenas coste ni contención.
- *   - Un único hilo dedicado actúa como CONSUMIDOR: vacía la cola secuencialmente y
- *     escribe cada línea en trafico.log.
+ *   - Un único hilo dedicado actúa como CONSUMIDOR: vacía la cola por lotes y escribe
+ *     cada línea en trafico.log.
  *
  * Ventajas de este enfoque frente a que cada hilo HTTP escriba directamente al fichero:
  *   1. Se evita contención de I/O en disco bajo carga alta (un único escritor secuencial).
@@ -24,19 +35,72 @@ import java.util.concurrent.TimeUnit;
  *   3. La latencia de las peticiones HTTP no depende de la latencia de disco.
  *   4. No depende de la consola de Docker: escribe directamente en el sistema de ficheros
  *      local, cumpliendo el requisito de trazabilidad física.
+ *
+ * Bajo carga sostenida:
+ *   - La cola está acotada. Si el disco no da abasto y se llena, la línea se descarta y se
+ *     cuenta (getDescartadas()) en lugar de crecer hasta un OutOfMemoryError.
+ *   - El flush se hace al vaciar la cola, no en cada línea: con tráfico bajo cada línea
+ *     llega al disco al momento, y con tráfico alto se escribe en bloques.
+ *   - Si falla la escritura (disco lleno, volumen desmontado...), el hilo escritor no
+ *     muere: avisa por consola, descarta el lote y vuelve a abrir el fichero.
+ *
+ * Formato de cada línea (contrato con el log_analyzer de MORFEO, formato "pipe"):
+ *   TIMESTAMP_ISO8601 | METODO_HTTP | ENDPOINT | STATUS_CODE | TIEMPO_MS | ID_CLIENTE
+ * El timestamp es el FIN de la petición, en UTC con microsegundos.
  */
 public class TrafficLogger {
 
-    private static final String LOG_FILE = "trafico.log";
+    public static final int CAPACIDAD_POR_DEFECTO = 100_000;
 
-    private final BlockingQueue<String> cola = new LinkedBlockingQueue<>();
+    private static final int LOTE_MAXIMO = 1_000;
+    private static final long ESPERA_REINTENTO_MS = 1_000;
+
+    private static final DateTimeFormatter FORMATO_TIMESTAMP =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
+
+    // Separador de campos, saltos de línea y demás caracteres de control: si llegaran al
+    // fichero romperían el número de campos de la línea o la partirían en dos.
+    private static final Pattern CARACTERES_PROHIBIDOS = Pattern.compile("[|\\p{Cntrl}]");
+
+    private final Path fichero;
+    private final BlockingQueue<String> cola;
+    private final AtomicLong descartadas = new AtomicLong();
     private final Thread hiloEscritor;
     private volatile boolean activo = true;
 
-    public TrafficLogger() {
+    public TrafficLogger(Path fichero) {
+        this(fichero, CAPACIDAD_POR_DEFECTO);
+    }
+
+    public TrafficLogger(Path fichero, int capacidad) {
+        this.fichero = fichero;
+        this.cola = new LinkedBlockingQueue<>(capacidad);
         hiloEscritor = new Thread(this::procesarCola, "traffic-log-writer");
         hiloEscritor.setDaemon(true);
         hiloEscritor.start();
+    }
+
+    /**
+     * Construye una línea con el formato del log de tráfico. Los campos de texto se
+     * sanean: el endpoint y el id de cliente vienen de la petición y podrían traer
+     * '|' o saltos de línea.
+     */
+    public static String formatear(Instant fin, String metodo, String endpoint, int status,
+                                   double tiempoMs, String idCliente) {
+        return String.format(Locale.ROOT, "%s | %s | %s | %d | %.3f | %s",
+                FORMATO_TIMESTAMP.format(fin),
+                sanear(metodo),
+                sanear(endpoint),
+                status,
+                tiempoMs,
+                sanear(idCliente));
+    }
+
+    static String sanear(String valor) {
+        if (valor == null || valor.isBlank()) {
+            return "UNKNOWN";
+        }
+        return CARACTERES_PROHIBIDOS.matcher(valor.strip()).replaceAll("_");
     }
 
     /**
@@ -44,36 +108,76 @@ public class TrafficLogger {
      * concurrentemente desde cualquier número de hilos de petición.
      */
     public void log(String linea) {
-        cola.offer(linea);
+        if (!cola.offer(linea) && descartadas.getAndIncrement() == 0) {
+            System.err.println("Cola de " + fichero + " llena: se empiezan a descartar líneas de tráfico");
+        }
+    }
+
+    /** Líneas que no llegaron al fichero (cola llena o error de escritura). */
+    public long getDescartadas() {
+        return descartadas.get();
     }
 
     private void procesarCola() {
-        try (BufferedWriter writer = new BufferedWriter(new FileWriter(LOG_FILE, true))) {
-            while (activo || !cola.isEmpty()) {
-                String linea = cola.poll(500, TimeUnit.MILLISECONDS);
-                if (linea != null) {
-                    writer.write(linea);
-                    writer.newLine();
-                    writer.flush(); // flush inmediato: trazabilidad en tiempo real durante la prueba de estrés
+        List<String> lote = new ArrayList<>(LOTE_MAXIMO);
+        while (activo || !cola.isEmpty()) {
+            try (BufferedWriter writer = Files.newBufferedWriter(fichero, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+                while (activo || !cola.isEmpty()) {
+                    String primera = cola.poll(500, TimeUnit.MILLISECONDS);
+                    if (primera == null) {
+                        continue;
+                    }
+                    lote.add(primera);
+                    cola.drainTo(lote, LOTE_MAXIMO - 1);
+                    for (String linea : lote) {
+                        writer.write(linea);
+                        writer.newLine();
+                    }
+                    lote.clear();
+                    if (cola.isEmpty()) {
+                        writer.flush(); // trazabilidad en tiempo real cuando la carga lo permite
+                    }
                 }
+            } catch (IOException e) {
+                descartadas.addAndGet(lote.size());
+                lote.clear();
+                System.err.println("Error escribiendo en " + fichero + ": " + e.getMessage()
+                        + ". Se reintenta en " + ESPERA_REINTENTO_MS + " ms");
+                if (!esperar(ESPERA_REINTENTO_MS)) {
+                    return;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
             }
-        } catch (IOException e) {
-            System.err.println("Error escribiendo en " + LOG_FILE + ": " + e.getMessage());
+        }
+    }
+
+    private static boolean esperar(long ms) {
+        try {
+            Thread.sleep(ms);
+            return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
         }
     }
 
     /**
-     * Apagado ordenado: deja de aceptar nuevas iteraciones tras vaciar la cola pendiente.
+     * Apagado ordenado: deja de esperar nuevas líneas y vacía la cola pendiente.
      * Se invoca desde un shutdown hook al detener la aplicación.
      */
     public void shutdown() {
         activo = false;
         try {
-            hiloEscritor.join(2000);
+            hiloEscritor.join(5000);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
+        }
+        long perdidas = descartadas.get();
+        if (perdidas > 0) {
+            System.err.println("Líneas de tráfico descartadas durante la ejecución: " + perdidas);
         }
     }
 }
