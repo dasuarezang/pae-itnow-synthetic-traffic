@@ -196,6 +196,48 @@ morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.log
 
 Para generar tráfico real contra la API, ver [`simulador-usuarios`](../simulador-usuarios/README.md).
 
+### Varias réplicas en Kubernetes: juntar los logs
+
+Cada réplica escribe su propio `trafico.log` **en su disco local**: con varios
+pods no hay un solo fichero, hay uno por pod. El formato de línea no cambia,
+solo hace falta juntarlos antes de que `log_analyzer` (o lo que decida los
+parámetros de la prueba) los lea.
+
+Lo hacemos con un sidecar por pod (`log-shipper`, en `docker-compose.yml` y
+`scripts/ship-logs.sh`) que sube periódicamente una foto de `TRAFFIC_LOG` a
+MinIO/S3, a `trafico/<hostname>.log`. En Kubernetes el hostname del contenedor
+es el nombre del pod por defecto, así que cada réplica sube a su propia clave
+sin configurar nada aparte. Cada subida sobreescribe el mismo objeto: no
+acumula histórico, solo la última foto completa de esa réplica.
+
+Para construir el fichero agregado, `scripts/fetch-aggregated-log.sh` descarga
+todos los `trafico/*.log` del bucket y los concatena (las líneas no llevan
+cabecera ni dependen del orden, así que concatenar basta):
+
+```bash
+MINIO_ENDPOINT=http://localhost:9000 MINIO_BUCKET=trafico-logs \
+MINIO_ACCESS_KEY=morfeo MINIO_SECRET_KEY=morfeo-secreto \
+./scripts/fetch-aggregated-log.sh trafico-aggregated.log
+
+morfeo generate --jar target/bank-api-stress.jar --logs trafico-aggregated.log --out-dir build
+```
+
+En local (`docker compose up`) solo hay una réplica, pero el mecanismo es el
+mismo: `docker compose up -d` levanta MinIO (consola en
+`http://localhost:9001`, `morfeo`/`morfeo-secreto`), crea el bucket
+`trafico-logs` y el sidecar empieza a subir.
+
+En Kubernetes esto se traduce en:
+
+- El mismo sidecar (`ship-logs.sh`) como contenedor adicional en el pod de la
+  app, compartiendo el volumen donde está `TRAFFIC_LOG` (p. ej. un `emptyDir`
+  montado en ambos contenedores). No hace falta `ReadWriteMany` ni permisos de
+  `kubectl exec` entre pods.
+- MinIO como `Deployment` + `Service` dentro del propio clúster (o un S3 real
+  si el entorno final lo tiene).
+- El paso que decide los parámetros de la prueba corre
+  `fetch-aggregated-log.sh` antes de leer los logs, igual que en local.
+
 ### Sesiones
 
 `ID_SESION` viene de la cookie `MORFEO_SID`. Si una petición no la trae (o trae

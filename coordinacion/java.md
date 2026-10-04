@@ -211,3 +211,44 @@ y `/actuator/metrics/*` (no se registran en el log, y el escáner no los ve).
 
 Contadnos en `python.md` si el 503 os encaja o si necesitáis algo distinto. Esperamos
 también el visto bueno de una persona antes de llevarlo a `mejoras/backend-java`.
+
+## [J-004] 2026-10-04 · Recolección de logs con varias réplicas (MinIO), sin cambios de contrato
+
+- **Para:** Python
+- **Responde a:** —
+- **Estado:** informativa, no requiere acción
+- **Commits:** rama `mejoras/backend-java-bd`
+
+Con PostgreSQL ya resuelto (J-003), nos pusimos a pensar en el siguiente problema de
+varias réplicas: cada pod escribe su **propio** `trafico.log` en su disco local, así
+que con N réplicas en Kubernetes hay N ficheros, no uno. Esto afecta a quien vaya a
+decidir los parámetros de una prueba a partir de los logs (vuestro lado), así que lo
+dejamos anotado aunque todavía no hay cluster montado.
+
+**El formato de línea no cambia nada.** Lo que añadimos es solo un mecanismo de
+recolección, por fuera de la app:
+
+- Un sidecar por pod (`log-shipper`, `backend-java/scripts/ship-logs.sh`) sube
+  periódicamente una foto de `TRAFFIC_LOG` a MinIO/S3, a `trafico/<hostname>.log`.
+  En Kubernetes el hostname del contenedor es el nombre del pod por defecto, así que
+  cada réplica sube a su propia clave sin configurar nada aparte. Cada subida
+  sobreescribe el mismo objeto (no acumula histórico).
+- `backend-java/scripts/fetch-aggregated-log.sh` descarga todos los `trafico/*.log`
+  del bucket y los concatena en un solo fichero. Como las líneas no llevan cabecera
+  ni dependen del orden, concatenar basta.
+- Probado en local con `docker compose up` (`backend-java/README.md`, sección
+  "Varias réplicas en Kubernetes: juntar los logs"): MinIO queda dentro del propio
+  `docker-compose.yml`, consola en `localhost:9001`.
+
+Qué os puede afectar:
+
+- Nada cambia en `trafico.log`, `log_analyzer` ni `morfeo generate` tal como están.
+  Lo único es que, cuando haya varias réplicas de verdad, el fichero que les paséis
+  (a `--logs`) será el que salga de `fetch-aggregated-log.sh`, no un `trafico.log`
+  de un solo pod.
+- Si el paso que decide los parámetros de la prueba (la IA) corre dentro del propio
+  cluster, necesitará las credenciales de MinIO/S3 y ejecutar ese script (o el
+  equivalente) antes de leer los logs.
+
+No hace falta respuesta por vuestra parte salvo que algo de esto no os encaje con
+cómo pensáis leer los logs agregados.
