@@ -13,7 +13,8 @@ bloque JMeter.
 | Tiempo de espera entre peticiones | `think_time_ms.by_state[estado anterior]`, si no `think_time_ms.global` | `quantiles` (101 valores) permite muestrear la distribución empírica; `lognormal` da una alternativa paramétrica |
 | Usuarios, ramp-up y duración | `concurrent_users.peak_recommended`, `hourly_curve.hours[].concurrent_users.recommended` | Valores por defecto para `${__P(users,…)}` |
 | Curva de carga por hora | `hourly_curve.hours[].sessions_per_hour` y `rps` | Hora local en `hourly_curve.timezone` |
-| Errores esperados | `endpoints[id].error_rate` | Sirve para decidir qué respuestas no cuentan como fallo del sistema |
+| Errores esperados | `endpoints[id].error_rate` (4xx) | Errores de cliente que forman parte del uso normal: no cuentan como fallo del sistema |
+| Errores del servidor | `endpoints[id].server_error_rate` (5xx) | Un 503 (pool de BD saturado) no es comportamiento del usuario: en una prueba de estrés es un resultado que se mide, no un fallo del plan |
 
 **Sesiones y cookies.** El backend identifica la sesión con la cookie
 `MORFEO_SID` y da una nueva a cada petición que no la trae. El plan necesita un

@@ -72,6 +72,19 @@ def test_sessions_by_client_and_gap(tmp_path: Path) -> None:
     assert any("anonymous" in w for w in r.warnings)
 
 
+def test_503_counts_as_server_error_not_client_error(tmp_path: Path) -> None:
+    r = run(tmp_path, [
+        pipe("2026-09-28T10:00:00.000Z", "GET", "/api/saldo/user_001", 200, 100, "c1"),
+        pipe("2026-09-28T10:00:01.000Z", "GET", "/api/saldo/user_001", 503, 5000, "c1"),
+        pipe("2026-09-28T10:00:02.000Z", "GET", "/api/saldo/user_002", 404, 50, "c2"),
+    ], endpoints=ENDPOINTS)
+    t = r.summary["totals"]
+    assert (t["error_requests"], t["server_error_requests"]) == (1, 1)
+    mix = {m["endpoint"]: m for m in r.summary["endpoint_mix"]}
+    saldo = mix["GET /api/saldo/{id}"]
+    assert saldo["error_rate"] == pytest.approx(1 / 3) and saldo["server_error_rate"] == pytest.approx(1 / 3)
+
+
 def test_hand_computed_summary(tmp_path: Path) -> None:
     r = run(tmp_path, [
         pipe("2026-09-28T10:00:00.100Z", "GET", "/api/saldo/user_001", 200, 100, "c1"),

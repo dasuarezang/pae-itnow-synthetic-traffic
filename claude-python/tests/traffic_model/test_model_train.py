@@ -141,5 +141,15 @@ def test_endpoint_stats(requests_df: pd.DataFrame, tm: SimpleNamespace) -> None:
     e: dict[str, Any] = train(requests_df)["endpoints"]
     assert e[tm.RETIRADA]["error_rate"] == pytest.approx(0.1, abs=0.03)
     assert e[tm.SALDO]["error_rate"] == 0
+    assert e[tm.SALDO]["server_error_rate"] == 0
+
     assert sum(v["share"] for v in e.values()) == pytest.approx(1.0, abs=1e-5)
     assert e[tm.SALDO]["latency_ms"]["p50"] == pytest.approx(30, rel=0.1)
+
+
+def test_503_is_not_in_error_rate(requests_df: pd.DataFrame, tm: SimpleNamespace) -> None:
+    df = requests_df.copy()
+    idx = df.index[df["endpoint"] == tm.SALDO][:10]
+    df.loc[idx, "status"] = 503
+    e = train(df)["endpoints"][tm.SALDO]
+    assert e["server_error_rate"] > 0 and e["error_rate"] == 0
