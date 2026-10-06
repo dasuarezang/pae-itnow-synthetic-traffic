@@ -90,7 +90,8 @@ def _endpoints(req: pd.DataFrame) -> dict[str, Any]:
             "matched": bool(g["matched"].all()),
             "count": int(len(g)),
             "share": rnd(len(g) / total),
-            "error_rate": rnd(float((g["status"] >= 400).mean())),
+            "error_rate": rnd(float(((g["status"] >= 400) & (g["status"] < 500)).mean())),
+            "server_error_rate": rnd(float((g["status"] >= 500).mean())),
             "latency_ms": {
                 "p50": rnd(float(np.percentile(latency, 50))) if latency.size else None,
                 "p95": rnd(float(np.percentile(latency, 95))) if latency.size else None,

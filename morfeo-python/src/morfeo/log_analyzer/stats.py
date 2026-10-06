@@ -81,6 +81,10 @@ def _session_bounds(session_id: pd.Series) -> np.ndarray:
     return np.flatnonzero(first)
 
 
+def _is_client_error(status: pd.Series) -> pd.Series:
+    return (status >= 400) & (status < 500)
+
+
 def _totals(req: pd.DataFrame, start: np.ndarray, end: np.ndarray, n_sessions: int) -> dict[str, Any]:
     clients = req["client_id"]
     return {
@@ -91,7 +95,9 @@ def _totals(req: pd.DataFrame, start: np.ndarray, end: np.ndarray, n_sessions: i
         "end": format_ts(pd.Timestamp(int(end.max()), tz="UTC")),
         "duration_s": rnd((end.max() - start.min()) / _NS_PER_S),
         "unmatched_requests": int((~req["matched"]).sum()),
-        "error_requests": int((req["status"] >= 400).sum()),
+        # Errores de cliente (4xx) y de servidor (5xx, p. ej. 503 con el pool saturado) por separado.
+        "error_requests": int(_is_client_error(req["status"]).sum()),
+        "server_error_requests": int((req["status"] >= 500).sum()),
     }
 
 
@@ -136,7 +142,7 @@ def _requests_per_hour(ts_start: pd.Series, start: np.ndarray, timezone: str) ->
 
 
 def _endpoint_mix(req: pd.DataFrame) -> list[dict[str, Any]]:
-    data = req.assign(is_error=req["status"] >= 400)
+    data = req.assign(is_error=_is_client_error(req["status"]), is_server_error=req["status"] >= 500)
     grouped = data.groupby("endpoint", sort=True)
     agg = grouped.agg(
         method=("method", "first"),
@@ -144,6 +150,7 @@ def _endpoint_mix(req: pd.DataFrame) -> list[dict[str, Any]]:
         matched=("matched", "max"),
         n=("status", "size"),
         errors=("is_error", "sum"),
+        server_errors=("is_server_error", "sum"),
         lat_mean=("latency_ms", "mean"),
         lat_max=("latency_ms", "max"),
     )
@@ -161,6 +168,7 @@ def _endpoint_mix(req: pd.DataFrame) -> list[dict[str, Any]]:
             "count": int(row.n),
             "share": rnd(row.n / total),
             "error_rate": rnd(row.errors / row.n),
+            "server_error_rate": rnd(row.server_errors / row.n),
             "latency_ms": {
                 "mean": rnd(row.lat_mean),
                 "p50": rnd(row.lat_p50),
