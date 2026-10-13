@@ -16,7 +16,7 @@ import java.nio.file.Path;
  * - Dinero representado con BigDecimal (nunca double) para precisión financiera exacta.
  * - Retiradas atómicas y thread-safe (ver Cuenta.retirar()).
  * - Un filtro (FiltroTrafico) mide cada petición, le asigna una sesión por cookie y
- *   escribe una traza en trafico.log de forma asíncrona (ver TrafficLogger).
+ *   escribe una traza en trafico.json de forma asíncrona (ver TrafficLogger).
  *
  * Configuración: application.properties, sobrescribible con variables de entorno
  * (PORT, TRAFFIC_LOG, MAX_THREADS, SESSION_TIMEOUT_MIN).

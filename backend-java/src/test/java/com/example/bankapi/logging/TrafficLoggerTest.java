@@ -19,17 +19,18 @@ class TrafficLoggerTest {
     Path tmp;
 
     @Test
-    void formateaConSieteCamposYTimestampDeAnchoFijo() {
+    void formateaUnObjetoJsonConSieteClavesYTimestampDeAnchoFijo() {
         String linea = TrafficLogger.formatear(Instant.parse("2026-09-28T15:10:38Z"),
                 "POST", "/api/ingreso", 200, 0.4123, "user_001", "s1");
-        assertEquals("2026-09-28T15:10:38.000000Z | POST | /api/ingreso | 200 | 0.412 | user_001 | s1", linea);
+        assertEquals("{\"ts_end\":\"2026-09-28T15:10:38.000000Z\",\"method\":\"POST\",\"path\":\"/api/ingreso\","
+                + "\"status\":200,\"latency_ms\":0.412,\"client_id\":\"user_001\",\"session_id\":\"s1\"}", linea);
     }
 
     @Test
     void elTimestampLlevaSiempreMicrosegundos() {
         String linea = TrafficLogger.formatear(Instant.parse("2026-09-28T15:10:25.242960900Z"),
                 "GET", "/x", 200, 1, "a", "s");
-        assertTrue(linea.startsWith("2026-09-28T15:10:25.242960Z | "), linea);
+        assertTrue(linea.startsWith("{\"ts_end\":\"2026-09-28T15:10:25.242960Z\","), linea);
     }
 
     @Test
@@ -38,29 +39,33 @@ class TrafficLoggerTest {
         Locale.setDefault(new Locale("es", "ES"));
         try {
             String linea = TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 200, 12.5, "a", "s");
-            assertTrue(linea.contains("| 12.500 |"), linea);
+            assertTrue(linea.contains("\"latency_ms\":12.500,"), linea);
         } finally {
             Locale.setDefault(anterior);
         }
     }
 
     @Test
-    void saneaEndpointClienteYSesion() {
-        String linea = TrafficLogger.formatear(Instant.EPOCH, "POST", "/api/a|b", 400, 1,
-                "evil|id\n2026-01-01T00:00:00Z | GET | /falso | 200 | 1 | x", "s|\r\n");
-        assertEquals(6, linea.chars().filter(c -> c == '|').count(), linea);
-        assertTrue(linea.lines().count() == 1, linea);
+    void escapaEndpointClienteYSesionYSigueSiendoUnaSolaLinea() {
+        String linea = TrafficLogger.formatear(Instant.EPOCH, "POST", "/api/a|b\"c\\d", 400, 1,
+                "evil\"id\n{\"falso\":1}", "s\r\n\u0001");
+        assertEquals(1, linea.lines().count(), linea);
+        assertTrue(linea.contains("\"path\":\"/api/a|b\\\"c\\\\d\""), linea);
+        assertTrue(linea.contains("\"client_id\":\"evil\\\"id\\u000a{\\\"falso\\\":1}\""), linea);
+        assertTrue(linea.contains("\"session_id\":\"s\\u000d\\u000a\\u0001\""), linea);
     }
 
     @Test
     void idVacioONuloSeEscribeComoUnknown() {
-        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, null, "s").endsWith("| UNKNOWN | s"));
-        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, "  ", "s").endsWith("| UNKNOWN | s"));
+        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, null, "s")
+                .contains("\"client_id\":\"UNKNOWN\""));
+        assertTrue(TrafficLogger.formatear(Instant.EPOCH, "GET", "/x", 404, 1, "  ", "s")
+                .contains("\"client_id\":\"UNKNOWN\""));
     }
 
     @Test
     void elApagadoVaciaLaColaEnElFichero() throws Exception {
-        Path fichero = tmp.resolve("trafico.log");
+        Path fichero = tmp.resolve("trafico.json");
         TrafficLogger logger = new TrafficLogger(fichero);
         for (int i = 0; i < 10_000; i++) {
             logger.log("linea " + i);
@@ -76,7 +81,7 @@ class TrafficLoggerTest {
 
     @Test
     void escribeEnUtf8() throws Exception {
-        Path fichero = tmp.resolve("trafico.log");
+        Path fichero = tmp.resolve("trafico.json");
         TrafficLogger logger = new TrafficLogger(fichero);
         logger.log("año_ñandú");
         logger.shutdown();

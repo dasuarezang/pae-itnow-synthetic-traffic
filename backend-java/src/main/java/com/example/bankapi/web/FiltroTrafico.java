@@ -23,7 +23,7 @@ import java.util.Map;
 /**
  * Filtro que envuelve CADA petición (éxito, error de negocio, ruta inexistente o
  * excepción): asigna la sesión por cookie, mide el tiempo y escribe la línea en
- * trafico.log. Va el primero de la cadena para que el tiempo incluya todo Spring MVC.
+ * trafico.json. Va el primero de la cadena para que el tiempo incluya todo Spring MVC.
  *
  * Las peticiones a /actuator (healthcheck de Docker) no se registran: no son tráfico
  * de usuarios y ensuciarían el modelo de MORFEO.

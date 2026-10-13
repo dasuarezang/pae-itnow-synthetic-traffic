@@ -1,7 +1,8 @@
 """Conversor de un perfil de MORFEO a un plan de JMeter (.jmx).
 
-Lee ``profile.json`` y ``endpoints.json`` (formato en
-``morfeo-python/docs/contracts.md``) y escribe un plan de JMeter 5.6.3 que
+Lo usan ``morfeo jmeter`` y ``morfeo generate``. Lee ``profile.json`` y
+``endpoints.json`` (formato en ``morfeo-python/docs/contracts.md``) y, si hay,
+``requests.csv`` para los usuarios y escribe un plan de JMeter 5.6.3 que
 reproduce el comportamiento aprendido contra la API:
 
 - Cada iteración de un hilo es una sesión de usuario, con su propia cookie
@@ -16,21 +17,26 @@ reproduce el comportamiento aprendido contra la API:
   todos sus hilos.
 - El pool de usuarios se da de alta en un *setUp Thread Group* (se puede
   saltar con ``-Jcreate_pool=false``) o en un plan aparte (``--pool-only``),
-  para que esas altas no entren en el ``trafico.log`` que se valida.
+  para que esas altas no entren en el ``trafico.json`` que se valida.
 
-No importa código de MORFEO: solo lee los dos JSON. Usa solo la biblioteca
+No depende del resto de MORFEO: solo lee ficheros y usa la biblioteca
 estándar de Python 3.11. Con las mismas entradas y opciones, el plan sale
 idéntico byte a byte.
 
+Los parámetros del plan (modo, carga, hilos, usuarios, importes...) salen de
+``Options``. Hoy los fijan los flags y las estadísticas del perfil; es el único
+sitio que habría que alimentar para que otro componente (una IA, por ejemplo)
+decida esos parámetros.
+
 Uso::
 
-    python morfeo_jmx.py profile.json endpoints.json -o plan.jmx
+    morfeo jmeter build/profile.json build/endpoints.json --requests build/requests.csv -o plan.jmx
     jmeter -n -t plan.jmx -l results.jtl -Jhost=localhost -Jport=7070
 """
 
 from __future__ import annotations
 
-import argparse
+import csv
 import json
 import math
 import re
@@ -48,6 +54,15 @@ JMETER_VERSION = "5.6.3"
 
 CREATE_WORDS = ("crear", "create", "register", "signup")
 DEFAULT_NUMBER = ("lognormal", 100.0, 1.0)
+# Importes por defecto cuando el esquema no da límites: el saldo inicial de un
+# alta es mayor que un movimiento (mismas medianas que simulador-usuarios).
+INITIAL_NUMBER = ("lognormal", 300.0, 1.0)
+MOVEMENT_NUMBER = ("lognormal", 80.0, 0.8)
+INITIAL_WORDS = ("inicial", "initial", "balance", "saldo", "opening")
+SPEND_WORDS = ("retir", "withdraw", "debit", "charge", "cargo")
+DEFAULT_SPEND_KNOWN = 0.85  # sin dato en el perfil: 85 % de las retiradas caben en el saldo
+DEFAULT_SPEND_FRACTION = (0.05, 0.55)  # parte del saldo visto que se retira
+MAX_POOL_IDS = 1000
 SETUP_THREADS = 4
 MIN_MAX_STEPS = 50
 MIN_TAIL_S = 30
@@ -104,11 +119,20 @@ if (cache == null || !fuente.equals(cache.fuente)) {
             m.maxPasos = j.max_pasos as int
             m.pool = j.pool as int
             m.formatoPool = '%0' + j.pool_ancho + 'd'
+            m.usuarios = j.usuarios == null ? null : j.usuarios.collect { it as String }
+            m.usuariosAcum = j.usuarios_acum == null ? null : (j.usuarios_acum.collect { it as double } as double[])
+            m.gastoMin = j.gasto_fraccion[0] as double
+            m.gastoMax = j.gasto_fraccion[1] as double
             Map numeros = [:]
             j.numeros.each { k, l ->
-                numeros[k] = l.collect { f -> [f[0] as String, f[1] == 'uniform', f[2] as double, f[3] as double, f[4] as boolean] }
+                numeros[k] = l.collect { f -> [f[0] as String, f[1] == 'uniform', f[2] as double, f[3] as double, f[4] as boolean, f[5] as double, f[6] as double] }
             }
             m.numeros = numeros
+            Map textos = [:]
+            j.textos.each { k, l ->
+                textos[k] = l.collect { f -> [f[0] as String, f[1] as String, f[2], f[3]] }
+            }
+            m.textos = textos
             cache = [fuente: fuente, m: m]
             props.put('morfeo.modelo', cache)
             log.info('MORFEO: modelo cargado con ' + m.estados.size() + ' estados')
@@ -137,6 +161,17 @@ if (rng == null) {
 }
 """
 
+GROOVY_POOL_ID = """
+// Id del usuario número n (desde 1) del pool: de la lista del modelo o, sin
+// lista, <prefijo>_p<n>.
+String idPool(Map M, def vars, int n) {
+    if (M.usuarios != null) {
+        return ((List) M.usuarios).get(n - 1)
+    }
+    return vars.get('morfeo_prefijo_pool') + '_p' + String.format((String) M.formatoPool, n)
+}
+"""
+
 GROOVY_SAMPLE_ROW = """
 // Siguiente estado de una fila de la matriz: destinos y probabilidad acumulada.
 int sortear(List fila, Random rng) {
@@ -157,13 +192,27 @@ GROOVY_SESSION_START = (
     "// Parámetros: índice del grupo de hilos.\n"
     + GROOVY_LOADER
     + """
-int n = 1 + rng.nextInt(M.pool as int)
-vars.put('morfeo_usuario', vars.get('morfeo_prefijo_pool') + '_p' + String.format((String) M.formatoPool, n))
+// Con lista de usuarios (sacada de los logs) se elige con la frecuencia con que
+// cada uno aparece en ellos; sin lista, al azar entre los del pool.
+int n
+if (M.usuariosAcum != null) {
+    double[] acum = (double[]) M.usuariosAcum
+    double u = rng.nextDouble()
+    n = 1
+    while (n < acum.length && u >= acum[n - 1]) {
+        n++
+    }
+} else {
+    n = 1 + rng.nextInt(M.pool as int)
+}
+vars.put('morfeo_usuario', idPool(M, vars, n))
 vars.put('morfeo_estado', String.valueOf(sortear((List) M.inicio, rng)))
 vars.put('morfeo_anterior', '-1')
 vars.put('morfeo_paso', '0')
 vars.put('morfeo_seguir', 'true')
+vars.put('morfeo_saldo', '')
 """
+    + GROOVY_POOL_ID
     + GROOVY_SAMPLE_ROW
 )
 
@@ -317,6 +366,15 @@ GROOVY_NEXT_STATE = (
 // de ejecutar. La sesión termina en END o al llegar al máximo de pasos.
 Map M = (Map) props.get('morfeo.modelo').m
 Random rng = (Random) vars.getObject('morfeo_rng')
+// El saldo que ve el usuario en la respuesta ("saldo" o "saldo_actual"): sirve
+// para que una retirada sea, casi siempre, una parte de lo que tiene.
+String cuerpo = prev == null ? null : prev.getResponseDataAsString()
+if (cuerpo != null) {
+    java.util.regex.Matcher visto = java.util.regex.Pattern.compile('"saldo(_actual)?"[ ]*:[ ]*(-?[0-9][0-9.Ee+-]*)').matcher(cuerpo)
+    if (visto.find()) {
+        vars.put('morfeo_saldo', visto.group(2))
+    }
+}
 int actual = Integer.parseInt(vars.get('morfeo_estado'))
 int paso = Integer.parseInt(vars.get('morfeo_paso')) + 1
 vars.put('morfeo_anterior', String.valueOf(actual))
@@ -340,11 +398,20 @@ vars.put('morfeo_usuario', vars.get('morfeo_prefijo') + '_t' + vars.get('morfeo_
 """
 
 GROOVY_NUMBERS = """\
-// Valores numéricos del cuerpo de esta petición (args[0] es su clave en el
-// modelo). Lognormal: mediana por exp(sigma por N(0,1)), mínimo 1. Uniforme
-// entre mínimo y máximo. Enteros redondeados; el resto, con dos decimales.
+// Valores del cuerpo de esta petición (args[0] es su clave en el modelo).
+// Números: lognormal (mediana por exp(sigma por N(0,1))) o uniforme, nunca por
+// debajo del mínimo del campo. Si el campo es un importe a retirar y se conoce
+// el saldo, con la probabilidad de f[6] es una parte del saldo visto
+// (si no, puede no haber fondos). Enteros redondeados; el resto, con dos
+// decimales. Textos: elegidos entre los valores del enum, uuid, email, fecha o
+// texto de la longitud del esquema.
 Map M = (Map) props.get('morfeo.modelo').m
 Random rng = (Random) vars.getObject('morfeo_rng')
+double saldo = -1d
+String visto = vars.get('morfeo_saldo')
+if (visto != null && !visto.isEmpty()) {
+    try { saldo = Double.parseDouble(visto) } catch (NumberFormatException e) { saldo = -1d }
+}
 for (List f : (List) M.numeros[args[0]]) {
     double a = (double) f[2]
     double b = (double) f[3]
@@ -352,9 +419,42 @@ for (List f : (List) M.numeros[args[0]]) {
     if (f[1]) {
         v = a + (b - a) * rng.nextDouble()
     } else {
-        v = Math.max(1d, a * Math.exp(b * rng.nextGaussian()))
+        v = a * Math.exp(b * rng.nextGaussian())
+    }
+    v = Math.max((double) f[5], v)
+    double p = (double) f[6]
+    if (p >= 0d && saldo > 0d && rng.nextDouble() < p) {
+        v = Math.floor(saldo * ((double) M.gastoMin + ((double) M.gastoMax - (double) M.gastoMin) * rng.nextDouble()) * 100d) / 100d
+        v = Math.max(0.01d, v)
     }
     String texto = f[4] ? String.valueOf(Math.round(v)) : BigDecimal.valueOf(v).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+    vars.put((String) f[0], texto)
+}
+for (List f : (List) M.textos[args[0]]) {
+    String tipo = (String) f[1]
+    String texto
+    if (tipo == 'enum') {
+        List valores = (List) f[2]
+        texto = String.valueOf(valores.get(rng.nextInt(valores.size())))
+    } else if (tipo == 'uuid') {
+        texto = new UUID(rng.nextLong(), rng.nextLong()).toString()
+    } else if (tipo == 'email') {
+        texto = 'usuario' + rng.nextInt(1000000) + '@example.com'
+    } else if (tipo == 'date') {
+        texto = java.time.LocalDate.now().minusDays(rng.nextInt(365)).toString()
+    } else if (tipo == 'date-time') {
+        texto = java.time.Instant.now().minusSeconds(rng.nextInt(86400 * 30)).toString()
+    } else {
+        int minimo = ((List) f[2])[0] as int
+        int maximo = ((List) f[2])[1] as int
+        int largo = minimo + rng.nextInt(maximo - minimo + 1)
+        StringBuilder sb = new StringBuilder()
+        String letras = 'abcdefghijklmnopqrstuvwxyz'
+        for (int i = 0; i < largo; i++) {
+            sb.append(letras.charAt(rng.nextInt(letras.length())))
+        }
+        texto = sb.toString()
+    }
     vars.put((String) f[0], texto)
 }
 """
@@ -374,9 +474,12 @@ if (props.getProperty('create_pool', 'true').trim().equalsIgnoreCase('false')) {
 }
 int n = ctx.getThreadNum() + 1
 vars.put('morfeo_alta_n', String.valueOf(n))
-vars.put('morfeo_usuario', vars.get('morfeo_prefijo_pool') + '_p' + String.format((String) M.formatoPool, n))
 vars.put('morfeo_seguir', n <= (M.pool as int) ? 'true' : 'false')
+if (n <= (M.pool as int)) {
+    vars.put('morfeo_usuario', idPool(M, vars, n))
+}
 """
+    + GROOVY_POOL_ID
 )
 
 GROOVY_SETUP_NEXT = """\
@@ -384,11 +487,12 @@ GROOVY_SETUP_NEXT = """\
 Map M = (Map) props.get('morfeo.modelo').m
 int n = Integer.parseInt(vars.get('morfeo_alta_n')) + Integer.parseInt(args[0])
 vars.put('morfeo_alta_n', String.valueOf(n))
-vars.put('morfeo_usuario', vars.get('morfeo_prefijo_pool') + '_p' + String.format((String) M.formatoPool, n))
 if (n > (M.pool as int)) {
     vars.put('morfeo_seguir', 'false')
+} else {
+    vars.put('morfeo_usuario', idPool(M, vars, n))
 }
-"""
+""" + GROOVY_POOL_ID
 
 ALL_SCRIPTS = (
     GROOVY_SESSION_START,
@@ -498,12 +602,19 @@ def state_method_path(profile: dict[str, Any], state: str) -> tuple[str, str]:
     return method.upper(), clean_path(path)
 
 
-def match_states(profile: dict[str, Any], endpoints_doc: dict[str, Any]) -> tuple[list[str], dict[str, dict[str, Any]], list[str]]:
+def match_states(
+    profile: dict[str, Any], endpoints_doc: dict[str, Any], replay_unmatched: bool = True
+) -> tuple[list[str], dict[str, dict[str, Any]], list[str]]:
     """Estados del perfil que tienen endpoint en endpoints.json.
 
     Se comparan la ruta y el método; un endpoint ``ANY`` acepta cualquier
     método. Devuelve los estados que se conservan (en el orden del perfil),
     el endpoint de cada uno y los que se descartan.
+
+    Un estado que el perfil marca como ``matched: false`` (una ruta de los logs
+    que no está en el jar, por ejemplo un bot que pide ``/wp-admin``) es tráfico
+    real que el servidor recibe: con ``replay_unmatched`` se reproduce como un
+    GET/POST sin parámetros ni cuerpo, con un endpoint ``_ghost``.
     """
     endpoints = endpoints_doc.get("endpoints") or []
     kept: list[str] = []
@@ -516,6 +627,9 @@ def match_states(profile: dict[str, Any], endpoints_doc: dict[str, Any]) -> tupl
         exact = [ep for ep in endpoints if clean_path(str(ep.get("path", ""))) == path and str(ep.get("method", "")).upper() == method]
         anys = [ep for ep in endpoints if clean_path(str(ep.get("path", ""))) == path and str(ep.get("method", "")).upper() == "ANY"]
         ep = (exact or anys or [None])[0]
+        info = (profile.get("endpoints") or {}).get(state) or {}
+        if ep is None and replay_unmatched and info.get("matched") is False:
+            ep = {"id": state, "method": method, "path": path, "params": [], "body": None, "_ghost": True}
         if ep is None:
             dropped.append(state)
         else:
@@ -661,28 +775,102 @@ class NumberField:
     name: str
     dist: NumberDist
     integer: bool
+    floor: float = 1.0  # mínimo del valor sorteado
+    spend: float = -1.0  # >= 0: importe a retirar; probabilidad de que sea una parte del saldo visto
 
     def as_model(self) -> list[Any]:
-        return [self.var, self.dist.kind, self.dist.a, self.dist.b, self.integer]
+        return [self.var, self.dist.kind, self.dist.a, self.dist.b, self.integer, self.floor, self.spend]
+
+
+@dataclass
+class TextField:
+    """Campo de texto del cuerpo que se sortea según su esquema (enum, uuid, email, fecha, longitud)."""
+
+    var: str
+    name: str
+    kind: str  # enum, uuid, email, date, date-time, text
+    arg: Any = None  # valores del enum o [mínimo, máximo] de longitud
+
+    def as_model(self) -> list[Any]:
+        return [self.var, self.kind, self.arg, None]
+
+
+def _constraints(schema: Any) -> dict[str, Any]:
+    return ((schema or {}).get("constraints") or {}) if isinstance(schema, dict) else {}
+
+
+def number_dist_for(name: str, schema: Any, integer: bool, numbers: dict[str, NumberDist]) -> tuple[NumberDist, float]:
+    """Distribución y mínimo de un campo numérico.
+
+    Manda ``--number``. Si no, el esquema: con mínimo y máximo, uniforme entre
+    ellos. Si no, lognormal con la mediana de un saldo inicial o de un
+    movimiento según el nombre del campo, con el mínimo del esquema (1 para
+    enteros y 0,01 para decimales positivos).
+    """
+    c = _constraints(schema)
+    lo, hi = _num(c.get("min")), _num(c.get("max"))
+    given = numbers.get(name) or numbers.get("*")
+    if lo is not None:
+        floor = lo
+    elif c.get("positive") and not integer:
+        floor = 0.01
+    else:
+        floor = 1.0
+    if given is not None:
+        return given, floor
+    if lo is not None and hi is not None and hi > lo:
+        return NumberDist("uniform", lo, hi), lo
+    kind, a, b = INITIAL_NUMBER if any(w in name.lower() for w in INITIAL_WORDS) else MOVEMENT_NUMBER
+    return NumberDist(kind, a, b), floor
+
+
+def text_kind_for(schema: Any) -> tuple[str, Any] | None:
+    """Cómo sortear un campo de texto a partir de su esquema, o ``None`` si se deja el ejemplo."""
+    if not isinstance(schema, dict):
+        return None
+    c = _constraints(schema)
+    fmt = str(schema.get("format") or "")
+    if schema.get("enum"):
+        return "enum", [str(v) for v in schema["enum"]]
+    if fmt == "uuid":
+        return "uuid", None
+    if c.get("email") or fmt == "email":
+        return "email", None
+    if fmt in ("date", "date-time"):
+        return fmt, None
+    lo, hi = _num(c.get("min_length")), _num(c.get("max_length"))
+    if lo is not None or hi is not None:
+        mn = max(1, int(lo)) if lo is not None else 1
+        mx = min(64, max(mn, int(hi))) if hi is not None else max(mn, 12)
+        return "text", [mn, max(mn, mx)]
+    return None
 
 
 def body_template(
-    example: Any, id_field: str, numbers: dict[str, NumberDist]
-) -> tuple[str, list[NumberField], bool]:
-    """Cuerpo JSON del sampler a partir de ``body.example``.
+    example: Any,
+    id_field: str,
+    numbers: dict[str, NumberDist],
+    schema: Any = None,
+    spend: float = -1.0,
+) -> tuple[str, list[NumberField], bool, list[TextField]]:
+    """Cuerpo JSON del sampler a partir de ``body.example`` y su esquema.
 
-    El campo id del primer nivel pasa a la variable del usuario de la sesión
-    y cada campo numérico, a una variable que se sortea antes de enviar. Los
-    demás valores se copian del ejemplo. Devuelve el texto, los campos
-    numéricos y si lleva el campo id.
+    El campo id del primer nivel pasa a la variable del usuario de la sesión;
+    cada campo numérico, a una variable que se sortea antes de enviar (con los
+    límites del esquema y, en una retirada, una parte del saldo visto), y los
+    textos con enum, formato o longitud, también. Los demás valores se copian
+    del ejemplo. Devuelve el texto, los campos numéricos, si lleva el campo id
+    y los campos de texto.
     """
     fields: list[NumberField] = []
+    texts: list[TextField] = []
     used: set[str] = set()
     user_token = "@@MORFEO_USUARIO@@"
     has_user = False
 
-    def walk(value: Any, path: list[str], top: bool) -> Any:
+    def walk(value: Any, path: list[str], top: bool, sch: Any) -> Any:
         nonlocal has_user
+        props = (sch.get("properties") or {}) if isinstance(sch, dict) else {}
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
@@ -690,30 +878,41 @@ def body_template(
                     out[k] = user_token
                     has_user = True
                 else:
-                    out[k] = walk(v, [*path, str(k)], False)
+                    out[k] = walk(v, [*path, str(k)], False, props.get(k))
             return out
         if isinstance(value, list):
-            return [walk(v, [*path, str(i)], False) for i, v in enumerate(value)]
-        if isinstance(value, bool) or value is None or isinstance(value, str):
+            items = sch.get("items") if isinstance(sch, dict) else None
+            return [walk(v, [*path, str(i)], False, items) for i, v in enumerate(value)]
+        if isinstance(value, str):
+            kind = text_kind_for(sch)
+            if kind is None:
+                return value
+            name = next((p for p in reversed(path) if not p.isdigit()), "valor")
+            texts.append(TextField(_var_name(path, used).replace("morfeo_num_", "morfeo_txt_"), name, kind[0], kind[1]))
+            return f"@@MORFEO_TXT_{len(texts) - 1}@@"
+        if isinstance(value, bool) or value is None:
             return value
         if isinstance(value, (int, float)):
             name = next((p for p in reversed(path) if not p.isdigit()), "valor")
-            dist = numbers.get(name) or numbers.get("*") or NumberDist(*DEFAULT_NUMBER)
-            fields.append(NumberField(_var_name(path, used), name, dist, isinstance(value, int)))
+            is_int = isinstance(value, int) or (isinstance(sch, dict) and sch.get("type") == "integer")
+            dist, floor = number_dist_for(name, sch, is_int, numbers)
+            fields.append(NumberField(_var_name(path, used), name, dist, is_int, floor, spend))
             return f"@@MORFEO_NUM_{len(fields) - 1}@@"
         return value
 
-    text = json.dumps(walk(example, [], True), ensure_ascii=False, separators=(",", ":"))
+    text = json.dumps(walk(example, [], True, schema), ensure_ascii=False, separators=(",", ":"))
     # El dólar del ejemplo se escribe como escape JSON para que JMeter no lo lea como variable.
     text = text.replace("$", "\\u0024")
-    if has_user or fields:
+    if has_user or fields or texts:
         # JMeter procesa las barras invertidas de un texto con variables: se duplican.
         text = text.replace("\\", "\\\\")
     if has_user:
         text = text.replace(f'"{user_token}"', '"' + var_ref(VAR_USER) + '"')
     for i, f in enumerate(fields):
         text = text.replace(f'"@@MORFEO_NUM_{i}@@"', var_ref(f.var))
-    return text, fields, has_user
+    for i, t in enumerate(texts):
+        text = text.replace(f'"@@MORFEO_TXT_{i}@@"', '"' + var_ref(t.var) + '"')
+    return text, fields, has_user, texts
 
 
 @dataclass
@@ -728,11 +927,18 @@ class RequestSpec:
     form: list[tuple[str, str]] = field(default_factory=list)
     headers: list[tuple[str, str]] = field(default_factory=list)
     numbers: list[NumberField] = field(default_factory=list)
+    texts: list[TextField] = field(default_factory=list)
     uses_user: bool = False
 
 
 def build_request(
-    name: str, method: str, endpoint: dict[str, Any], id_field: str, numbers: dict[str, NumberDist], warnings: list[str]
+    name: str,
+    method: str,
+    endpoint: dict[str, Any],
+    id_field: str,
+    numbers: dict[str, NumberDist],
+    warnings: list[str],
+    spend: float = -1.0,
 ) -> RequestSpec:
     """Petición de un estado a partir de su endpoint en endpoints.json."""
     params = endpoint.get("params") or []
@@ -791,8 +997,8 @@ def build_request(
         content_type = str(body.get("content_type") or "application/json")
         example = body.get("example")
         if "json" in content_type.lower() or isinstance(example, (dict, list)):
-            text, fields, has_user = body_template(example, id_field, numbers)
-            spec.body, spec.numbers = text, fields
+            text, fields, has_user, texts = body_template(example, id_field, numbers, body.get("schema"), spend)
+            spec.body, spec.numbers, spec.texts = text, fields, texts
             spec.content_type = content_type if "json" in content_type.lower() else "application/json"
             uses_user = uses_user or has_user
         else:
@@ -800,6 +1006,59 @@ def build_request(
             spec.content_type = content_type
     spec.uses_user = uses_user
     return spec
+
+
+# --------------------------------------------------------------------------
+# Usuarios
+# --------------------------------------------------------------------------
+
+_SAFE_ID_RE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+@dataclass
+class UserPool:
+    """Usuarios de los logs y cuántas sesiones tuvo cada uno (su peso al sortear)."""
+
+    ids: list[str]
+    sessions: list[int]
+
+
+def load_user_pool(requests_csv: Path, limit: int, warnings: list[str]) -> UserPool | None:
+    """Los ``limit`` clientes con más sesiones de ``requests.csv``, o ``None`` si no hay ninguno.
+
+    Así las sesiones del plan las llevan los mismos usuarios que en los logs y con
+    su misma frecuencia (los pocos muy activos y los muchos ocasionales). Los ids
+    con caracteres que cambiarían una ruta o un JSON se saltan.
+    """
+    seen: dict[str, set[str]] = {}
+    with Path(requests_csv).open(encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            client = (row.get("client_id") or "").strip()
+            if client:
+                seen.setdefault(client, set()).add(row.get("session_id") or "")
+    unsafe = [c for c in seen if not _SAFE_ID_RE.fullmatch(c)]
+    if unsafe:
+        warnings.append(f"{requests_csv}: {len(unsafe)} clientes con caracteres no seguros en el id no entran en el pool")
+    ranked = sorted(((len(v), c) for c, v in seen.items() if c not in unsafe), key=lambda t: (-t[0], t[1]))[: min(limit, MAX_POOL_IDS)]
+    if not ranked:
+        return None
+    return UserPool([c for _, c in ranked], [n for n, _ in ranked])
+
+
+def spend_probability(profile: dict[str, Any], state: str, path: str, method: str, opts: "Options") -> float:
+    """Para una retirada, probabilidad de que el importe quepa en el saldo; -1 si no es una retirada.
+
+    Sale del perfil: la tasa de error 4xx del endpoint es, sobre todo, la de
+    retiradas sin fondos, así que la parte que sí cabe es ``1 - error_rate``.
+    """
+    if not opts.balance_aware or method != "POST" or not any(w in path.lower() for w in SPEND_WORDS):
+        return -1.0
+    if opts.spend_known is not None:
+        return opts.spend_known
+    rate = _num(((profile.get("endpoints") or {}).get(state) or {}).get("error_rate"))
+    if rate is None:
+        return DEFAULT_SPEND_KNOWN
+    return min(0.99, max(0.5, 1.0 - rate))
 
 
 # --------------------------------------------------------------------------
@@ -1032,6 +1291,9 @@ def build_model(
     pool_size: int,
     max_steps: int,
     numbers: dict[str, list[NumberField]],
+    texts: dict[str, list[TextField]] | None = None,
+    users: UserPool | None = None,
+    spend_fraction: tuple[float, float] = DEFAULT_SPEND_FRACTION,
 ) -> dict[str, Any]:
     """Modelo que leen los scripts de Groovy: estados por índice, filas acumuladas y esperas."""
     index = {s: i for i, s in enumerate(chain.states)}
@@ -1047,10 +1309,25 @@ def build_model(
         "espera_global": _quantiles(think.get("global")) or [],
         "espera_por_estado": [_quantiles(by_state.get(s)) for s in chain.states],
         "max_pasos": max_steps,
-        "pool": pool_size,
+        "pool": len(users.ids) if users else pool_size,
         "pool_ancho": max(4, len(str(pool_size))),
+        "usuarios": users.ids if users else None,
+        "usuarios_acum": _accumulate(users.sessions) if users else None,
+        "gasto_fraccion": list(spend_fraction),
         "numeros": {k: [f.as_model() for f in v] for k, v in numbers.items()},
+        "textos": {k: [f.as_model() for f in v] for k, v in (texts or {}).items()},
     }
+
+
+def _accumulate(weights: Sequence[float]) -> list[float]:
+    """Probabilidad acumulada de un sorteo con esos pesos; el último valor es 1."""
+    total = float(sum(weights))
+    acc, run = [], 0.0
+    for w in weights:
+        run += w / total
+        acc.append(run)
+    acc[-1] = 1.0
+    return acc
 
 
 def model_json(model: dict[str, Any]) -> str:
@@ -1236,6 +1513,10 @@ class Options:
     numbers: dict[str, NumberDist] = field(default_factory=dict)
     max_steps: int | None = None
     seed: int = DEFAULT_SEED
+    replay_unmatched: bool = True  # reproducir las rutas de los logs que no están en el jar
+    balance_aware: bool = True  # las retiradas son, casi siempre, una parte del saldo visto
+    spend_known: float | None = None  # None: 1 - error_rate del endpoint
+    spend_fraction: tuple[float, float] = DEFAULT_SPEND_FRACTION
 
     def latency_margin_s(self) -> float:
         if self.latency_margin is not None:
@@ -1256,7 +1537,7 @@ class Plan:
     model: dict[str, Any]
     warnings: list[str]
     skipped_hours: list[int] = field(default_factory=list)
-    pool_filter: str | None = None  # orden que quita las altas del pool de trafico.log
+    pool_filter: str | None = None  # orden que quita las altas del pool de trafico.json
 
 
 def choose_create(endpoints_doc: dict[str, Any], opts: Options) -> tuple[dict[str, Any] | None, str]:
@@ -1295,40 +1576,46 @@ def _ere_escape(text: str) -> str:
 def pool_filter_command(
     method: str,
     path: str,
-    pool_prefix: str = DEFAULT_POOL_PREFIX,
-    log: str = "trafico.log",
-    out: str = "trafico-sin-pool.log",
+    log: str = "trafico.json",
+    out: str = "trafico-sin-pool.json",
 ) -> str:
-    """Orden de awk que quita de ``trafico.log`` las altas del pool.
+    """Orden de awk que quita de ``trafico.json`` las altas del pool.
 
-    Una línea del log es ``TIMESTAMP | METODO | ENDPOINT | STATUS | TIEMPO_MS |
-    ID_CLIENTE | ID_SESION``. Se quitan las del endpoint de alta cuyo cliente es
-    ``<pool_prefix>_p`` y cifras. Ninguna sesión del plan da de alta un id así
-    (las altas en sesión usan ``_t``), así que el resto del log queda intacto y
-    las sesiones del setUp desaparecen enteras.
+    Una línea del log es un objeto JSON con las claves ``ts_end``, ``method``,
+    ``path``, ``status``, ``latency_ms``, ``client_id`` y ``session_id``, en ese
+    orden. Las altas del pool son las del endpoint de alta cuyo cliente no es un
+    id creado dentro de una sesión: esos acaban en ``_t<grupo>-<hilo>_<n>``, y
+    el resto de ids es del pool, sean los de los logs o ``mjpool_p0001``. Las
+    sesiones del setUp desaparecen enteras y el resto del log queda intacto.
     """
-    if _PATH_VAR_RE.search(path):
-        pieces, pos = [], 0
-        for m in _PATH_VAR_RE.finditer(path):
-            pieces.append(_ere_escape(path[pos : m.start()]))
-            pieces.append("[^/]+")
-            pos = m.end()
-        pieces.append(_ere_escape(path[pos:]))
-        regex = "^" + "".join(pieces) + "$"
-        path_test = '$3 ~ "' + regex.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    else:
-        path_test = '$3 == "' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    prefix_re = _ere_escape(pool_prefix).replace("/", "\\/")
-    program = f'!($2 == "{method}" && {path_test} && $6 ~ /^{prefix_re}_p[0-9]+$/)'
-    return "awk -F' [|] ' '" + program.replace("'", "'\\''") + f"' {log} > {out}"
+    pieces, pos = [], 0
+    for m in _PATH_VAR_RE.finditer(path):
+        pieces.append(_ere_escape(path[pos : m.start()]))
+        pieces.append('[^/"]+')
+        pos = m.end()
+    pieces.append(_ere_escape(path[pos:]))
+    create = (
+        f'"method":"{_ere_escape(method)}","path":"{"".join(pieces)}",'
+        '"status":[0-9]+,"latency_ms":[0-9.]+,"client_id":"'
+    )
+    in_session = '"client_id":"[^"]*_t[0-9]+-[0-9]+_[0-9]+",'
+
+    def awk_string(regex: str) -> str:
+        return '"' + regex.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    program = f"!($0 ~ {awk_string(create)} && $0 !~ {awk_string(in_session)})"
+    return "awk '" + program.replace("'", "'\\''") + f"' {log} > {out}"
 
 
-def convert(profile: dict[str, Any], endpoints_doc: dict[str, Any], opts: Options) -> Plan:
+def convert(profile: dict[str, Any], endpoints_doc: dict[str, Any], opts: Options, users: UserPool | None = None) -> Plan:
     """Construye el plan completo a partir de los dos JSON."""
     warnings: list[str] = []
-    states, endpoints, dropped = match_states(profile, endpoints_doc)
+    states, endpoints, dropped = match_states(profile, endpoints_doc, opts.replay_unmatched)
     for s in dropped:
         warnings.append(f"{s}: no está en endpoints.json; no se reproduce")
+    for s in states:
+        if endpoints[s].get("_ghost"):
+            warnings.append(f"{s}: ruta de los logs que no está en endpoints.json; se reproduce sin parámetros ni cuerpo")
     if not states:
         raise ValueError("ningún estado del perfil tiene endpoint en endpoints.json")
     chain = build_chain(profile, states)
@@ -1340,13 +1627,17 @@ def convert(profile: dict[str, Any], endpoints_doc: dict[str, Any], opts: Option
 
     specs: list[RequestSpec] = []
     numbers: dict[str, list[NumberField]] = {}
+    texts: dict[str, list[TextField]] = {}
     create_index = -1
     for i, s in enumerate(states):
-        method, _ = state_method_path(profile, s)
-        spec = build_request(s, method, endpoints[s], opts.id_field, opts.numbers, warnings)
+        method, spath = state_method_path(profile, s)
+        spend = spend_probability(profile, s, spath, method, opts)
+        spec = build_request(s, method, endpoints[s], opts.id_field, opts.numbers, warnings, spend)
         specs.append(spec)
         if spec.numbers:
             numbers[f"s{i}"] = spec.numbers
+        if spec.texts:
+            texts[f"s{i}"] = spec.texts
         if create_ep is not None and endpoints[s] is create_ep and method == create_method(create_ep):
             create_index = i
     setup_spec = None
@@ -1356,6 +1647,8 @@ def convert(profile: dict[str, Any], endpoints_doc: dict[str, Any], opts: Option
         setup_spec = build_request(str(create_ep.get("id")), method, create_ep, opts.id_field, opts.numbers, warnings)
         if setup_spec.numbers:
             numbers["alta"] = setup_spec.numbers
+        if setup_spec.texts:
+            texts["alta"] = setup_spec.texts
         pool_filter = pool_filter_command(method, clean_path(str(create_ep.get("path") or "/")))
     elif opts.pool_only:
         raise ValueError("--pool-only necesita un endpoint de alta (--create-endpoint)")
@@ -1401,7 +1694,16 @@ def convert(profile: dict[str, Any], endpoints_doc: dict[str, Any], opts: Option
             )
 
     max_steps = opts.max_steps if opts.max_steps is not None else default_max_steps(profile)
-    model = build_model(profile, chain, pool_size=opts.pool_size, max_steps=max_steps, numbers=numbers)
+    model = build_model(
+        profile,
+        chain,
+        pool_size=opts.pool_size,
+        max_steps=max_steps,
+        numbers=numbers,
+        texts=texts,
+        users=users,
+        spend_fraction=opts.spend_fraction,
+    )
     xml = render_plan(endpoints_doc, opts, specs, setup_spec, create_index, groups, model, tail)
     return Plan(
         xml=xml,
@@ -1431,14 +1733,14 @@ def render_plan(
     jar = (endpoints_doc.get("jar") or {}).get("file") or "?"
     if opts.pool_only:
         comments = (
-            f"Generado por morfeo_jmx a partir de profile.json y endpoints.json ({jar}). "
-            f"Solo da de alta los {opts.pool_size} usuarios del pool. "
+            f"Generado por morfeo jmeter a partir de profile.json y endpoints.json ({jar}). "
+            f"Solo da de alta los {model['pool']} usuarios del pool. "
             "Propiedades: protocol, host, port, pool_prefix, seed, connect_timeout, response_timeout."
         )
         title = "MORFEO: alta del pool"
     else:
         comments = (
-            f"Generado por morfeo_jmx a partir de profile.json ({len(specs)} estados) y endpoints.json ({jar}). "
+            f"Generado por morfeo jmeter a partir de profile.json ({len(specs)} estados) y endpoints.json ({jar}). "
             f"Modo {opts.mode}, factor {opts.factor:g}, cola {tail} s, semilla {opts.seed}. "
             "Propiedades: protocol, host, port, run_prefix, pool_prefix, create_pool, seed, connect_timeout, "
             "response_timeout."
@@ -1481,10 +1783,10 @@ def render_plan(
     plan.add(cookies)
 
     if setup_spec is not None:
-        threads = max(1, min(SETUP_THREADS, opts.pool_size))
+        threads = max(1, min(SETUP_THREADS, model["pool"]))
         setup = plan.add(
             thread_group(
-                f"setUp: alta de {opts.pool_size} usuarios del pool", threads, kind="setup", loops=1, duration_s=None, delay_s=0
+                f"setUp: alta de {model['pool']} usuarios del pool", threads, kind="setup", loops=1, duration_s=None, delay_s=0
             )
         )
         start = setup.add(flow_action("Preparar altas del pool"))
@@ -1492,8 +1794,8 @@ def render_plan(
         loop = setup.add(Node("WhileController", "WhileController", "WhileControllerGui", "Mientras queden altas"))
         loop.prop("string", "WhileController.condition", var_ref(VAR_CONTINUE))
         sampler = loop.add(http_sampler(setup_spec, f"alta pool {setup_spec.name}"))
-        if setup_spec.numbers:
-            sampler.add(jsr223("JSR223PreProcessor", "Valores numéricos", GROOVY_NUMBERS, "alta"))
+        if setup_spec.numbers or setup_spec.texts:
+            sampler.add(jsr223("JSR223PreProcessor", "Valores del cuerpo", GROOVY_NUMBERS, "alta"))
         sampler.add(response_assertion("Alta correcta (201 o 409)", "201|409"))
         sampler.add(jsr223("JSR223PostProcessor", "Siguiente id del pool", GROOVY_SETUP_NEXT, str(threads)))
 
@@ -1522,12 +1824,12 @@ def render_plan(
             sampler = switch.add(http_sampler(spec, spec.name))
             if i == create_index:
                 sampler.add(jsr223("JSR223PreProcessor", "Id nuevo para el alta", GROOVY_NEW_USER))
-            if spec.numbers:
-                sampler.add(jsr223("JSR223PreProcessor", "Valores numéricos", GROOVY_NUMBERS, f"s{i}"))
+            if spec.numbers or spec.texts:
+                sampler.add(jsr223("JSR223PreProcessor", "Valores del cuerpo", GROOVY_NUMBERS, f"s{i}"))
 
     if groups:
         # tearDown: resumen de llegadas por grupo. No envía peticiones, así que no
-        # deja nada en trafico.log ni en results.jtl.
+        # deja nada en trafico.json ni en results.jtl.
         post = plan.add(thread_group("tearDown: resumen de llegadas", 1, kind="teardown", loops=1, duration_s=None, delay_s=0))
         summary = post.add(flow_action("Resumen de llegadas"))
         summary.add(jsr223("JSR223PreProcessor", "Sesiones empezadas por grupo", GROOVY_SUMMARY))
@@ -1547,144 +1849,3 @@ def flow_action(name: str) -> Node:
     node.prop("int", "ActionProcessor.target", 0)  # 0 = hilo actual
     node.prop("string", "ActionProcessor.duration", "0")
     return node
-
-
-# --------------------------------------------------------------------------
-# Línea de comandos
-# --------------------------------------------------------------------------
-
-
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="morfeo_jmx",
-        description="Convierte profile.json y endpoints.json de MORFEO en un plan de JMeter (.jmx).",
-    )
-    p.add_argument("profile", type=Path, help="profile.json de morfeo train")
-    p.add_argument("endpoints", type=Path, help="endpoints.json de morfeo scan")
-    p.add_argument("-o", "--out", type=Path, default=Path("plan.jmx"), help="plan de salida (plan.jmx)")
-    p.add_argument("--mode", choices=("curve", "steps"), default="curve", help="curva por hora o escalera de carga (curve)")
-    p.add_argument("--slot-seconds", type=int, default=60, help="segundos de prueba por cada hora de la curva (60)")
-    p.add_argument("--factor", type=float, default=1.0, help="multiplica la intensidad, sesiones por hora (1.0)")
-    p.add_argument("--hours", default=None, help="horas de la curva, p. ej. 8-20 o 8,9,10 (todas)")
-    p.add_argument("--base-rate", type=float, default=None, help="sesiones por hora del escalón x1 (la hora pico)")
-    p.add_argument("--steps", default="1,2,5,10", help="multiplicadores de la escalera (1,2,5,10)")
-    p.add_argument("--step-seconds", type=int, default=300, help="segundos por escalón (300)")
-    p.add_argument("--tail-seconds", type=int, default=None, help="margen tras la ventana para acabar sesiones (automático)")
-    p.add_argument("--max-threads", type=int, default=500, help="tope de hilos por grupo (500)")
-    p.add_argument(
-        "--thread-factor", type=float, default=2.0, help="hilos por cada sesión simultánea de la ley de Little, más uno (2.0)"
-    )
-    p.add_argument(
-        "--latency-margin",
-        type=float,
-        default=None,
-        metavar="SEGUNDOS",
-        help=f"segundos que se suman por petición a la sesión para calcular los hilos ({DEFAULT_LATENCY_MARGIN_STEPS_S:g} en steps, 0 en curve)",
-    )
-    p.add_argument("--pool-size", type=int, default=200, help="usuarios del pool que se crean en el setUp (200)")
-    p.add_argument(
-        "--pool-only",
-        action="store_true",
-        help="escribe un plan que solo da de alta el pool, para ejecutarlo antes de guardar trafico.log",
-    )
-    p.add_argument("--create-endpoint", default=None, help="endpoint de alta, p. ej. 'POST /api/usuario/crear', o none (automático)")
-    p.add_argument("--id-field", default="id", help="nombre del campo y de la variable de ruta del usuario (id)")
-    p.add_argument(
-        "--number",
-        action="append",
-        default=[],
-        metavar="CAMPO=DIST",
-        help="distribución de un campo numérico: campo=lognormal:MEDIANA:SIGMA o campo=uniform:MIN:MAX; se puede repetir",
-    )
-    p.add_argument("--max-steps", type=int, default=None, help="peticiones máximas por sesión (3 veces la sesión más larga, mínimo 50)")
-    p.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"semilla de los generadores de cada hilo ({DEFAULT_SEED})")
-    return p
-
-
-def options_from_args(args: argparse.Namespace) -> Options:
-    for name in ("slot_seconds", "step_seconds", "max_threads", "pool_size"):
-        if getattr(args, name) < 1:
-            raise ValueError(f"--{name.replace('_', '-')} tiene que ser al menos 1")
-    if args.tail_seconds is not None and args.tail_seconds < 0:
-        raise ValueError("--tail-seconds no puede ser negativo")
-    if args.max_steps is not None and args.max_steps < 1:
-        raise ValueError("--max-steps tiene que ser al menos 1")
-    if not (math.isfinite(args.factor) and args.factor > 0):
-        raise ValueError("--factor tiene que ser positivo")
-    if not (math.isfinite(args.thread_factor) and args.thread_factor >= 1):
-        raise ValueError("--thread-factor tiene que ser al menos 1")
-    if args.latency_margin is not None and not (math.isfinite(args.latency_margin) and args.latency_margin >= 0):
-        raise ValueError("--latency-margin no puede ser negativo")
-    if args.base_rate is not None and not (math.isfinite(args.base_rate) and args.base_rate > 0):
-        raise ValueError("--base-rate tiene que ser positivo")
-    if not args.id_field.strip():
-        raise ValueError("--id-field no puede estar vacío")
-    numbers = dict(parse_number_spec(t) for t in args.number)
-    return Options(
-        mode=args.mode,
-        slot_seconds=args.slot_seconds,
-        factor=args.factor,
-        hours=parse_hours(args.hours) if args.hours else None,
-        base_rate=args.base_rate,
-        steps=parse_steps(args.steps),
-        step_seconds=args.step_seconds,
-        tail_seconds=args.tail_seconds,
-        max_threads=args.max_threads,
-        thread_factor=args.thread_factor,
-        latency_margin=args.latency_margin,
-        pool_size=args.pool_size,
-        pool_only=args.pool_only,
-        create_endpoint=args.create_endpoint,
-        id_field=args.id_field.strip(),
-        numbers=numbers,
-        max_steps=args.max_steps,
-        seed=args.seed,
-    )
-
-
-def load_json(path: Path) -> dict[str, Any]:
-    with path.open(encoding="utf-8") as fh:
-        doc = json.load(fh)
-    if not isinstance(doc, dict):
-        raise ValueError(f"{path}: se esperaba un objeto JSON")
-    return doc
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    try:
-        opts = options_from_args(args)
-        profile = load_json(args.profile)
-        endpoints_doc = load_json(args.endpoints)
-        plan = convert(profile, endpoints_doc, opts)
-        args.out.write_bytes(plan.xml)
-    except (OSError, ValueError) as exc:
-        print(f"morfeo_jmx: {exc}", file=sys.stderr)
-        return 1
-    for w in plan.warnings:
-        print(f"Aviso: {w}", file=sys.stderr)
-    print(f"Endpoint de alta: {plan.create_note}")
-    width = plan.model["pool_ancho"]
-    ids = f"{DEFAULT_POOL_PREFIX}_p{1:0{width}d} a {DEFAULT_POOL_PREFIX}_p{opts.pool_size:0{width}d}"
-    if opts.pool_only:
-        print(f"Plan escrito en {args.out}: solo da de alta {opts.pool_size} usuarios del pool ({ids}).")
-        print("Ejecútalo antes de empezar a guardar trafico.log, y luego el plan de tráfico con -Jcreate_pool=false.")
-        return 0
-    print(f"Estados con petición ({len(plan.states)}): " + ", ".join(plan.states))
-    if plan.skipped_hours:
-        print(f"Horas sin sesiones en el perfil, no ocupan tiempo en la prueba: {format_hours(plan.skipped_hours)}")
-    print(format_table(plan.groups))
-    total = max(g.delay_s + g.duration_s for g in plan.groups)
-    print(f"Plan escrito en {args.out}. Duración máxima de la prueba: {total} s, más el alta del pool.")
-    if plan.pool_filter:
-        print(
-            f"Alta del pool: {opts.pool_size} usuarios ({ids}) en el setUp del plan. Esas altas quedan en "
-            "trafico.log como sesiones de altas seguidas. Antes de pasar el log a MORFEO, quítalas con:"
-        )
-        print(f"  {plan.pool_filter}")
-        print("O da de alta el pool aparte con --pool-only y ejecuta este plan con -Jcreate_pool=false.")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

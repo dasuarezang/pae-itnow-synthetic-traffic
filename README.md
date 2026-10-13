@@ -5,22 +5,21 @@ carga (JMeter) a partir de una aplicación Java y de los logs de cómo la usan
 sus usuarios.
 
 ```
- simulador-usuarios ──HTTP──> backend-java (bank-api-stress) ──> trafico.log
+ simulador-usuarios ──HTTP──> backend-java (bank-api-stress) ──> trafico.json
                                       │                              │
                                       └──── bank-api-stress.jar ─────┤
                                                                      ▼
                                        morfeo-python (morfeo): endpoints.json + profile.json
                                                                      │
                                                                      ▼
-                                                        inyeccion-jmeter: plan .jmx
+                                                          plan.jmx (morfeo jmeter)
 ```
 
 | Carpeta | Qué es | Lenguaje |
 |---------|--------|----------|
-| [`backend-java`](backend-java/README.md) | La aplicación de referencia: una API bancaria con PostgreSQL que escribe `trafico.log` | Java 21, Spring Boot 3, PostgreSQL 16 |
+| [`backend-java`](backend-java/README.md) | La aplicación de referencia: una API bancaria con PostgreSQL que escribe `trafico.json` | Java 21, Spring Boot 3, PostgreSQL 16 |
 | [`simulador-usuarios`](simulador-usuarios/README.md) | Genera tráfico HTTP real contra la API, imitando a usuarios | Java 21 |
-| [`morfeo-python`](morfeo-python/README.md) | Bloque de procesamiento: escanea el jar, analiza los logs y entrena el modelo de tráfico | Python |
-| `inyeccion-jmeter` | Plan JMeter construido a partir del modelo | (pendiente) |
+| [`morfeo-python`](morfeo-python/README.md) | Bloque de procesamiento: escanea el jar, analiza los logs, entrena el modelo de tráfico y genera el plan de JMeter (`.jmx`) | Python |
 | `orquestador-python`, `infraestructura` | Orquestación y despliegue (Docker) | (pendiente) |
 
 Este README describe la **parte Java**. El detalle de cada módulo está en su
@@ -31,7 +30,7 @@ propio README.
 Requisitos: JDK 21+, Maven 3.8+ y Docker (PostgreSQL y tests del backend).
 
 ```bash
-# 1. PostgreSQL + API (puerto 7070, log en backend-java/logs/trafico.log)
+# 1. PostgreSQL + API (puerto 7070, log en backend-java/logs/trafico.json)
 cd backend-java
 mvn clean package
 docker compose up -d --build
@@ -45,7 +44,7 @@ java -jar target/simulador-usuarios.jar --duracion 24h --zona Europe/Madrid
 # 3. Del log al modelo (bloque Python)
 cd morfeo-python
 morfeo generate --jar ../backend-java/target/bank-api-stress.jar \
-    --logs ../backend-java/logs/trafico.log \
+    --logs ../backend-java/logs/trafico.json \
     --out-dir build --tz Europe/Madrid
 ```
 
@@ -66,7 +65,7 @@ la revisión de entradas que se pasó al bloque Python.
 |---|----------|----------|
 | 1 | El enunciado pide Spring Boot y la app era Javalin | Migrada a **Spring Boot 3.5** (Spring MVC + Tomcat). Mismos 4 endpoints, mismos DTO, misma lógica |
 | 2 | Compilaba para Java 17 y se pide Java 21 | Compila para **Java 21** |
-| 3 | `.gitignore.txt` mal nombrado, con `target/` y los jar en git | Renombrado a `.gitignore`; `target/`, `trafico.log` y `dependency-reduced-pom.xml` fuera de git |
+| 3 | `.gitignore.txt` mal nombrado, con `target/` y los jar en git | Renombrado a `.gitignore`; `target/`, `trafico.json` y `dependency-reduced-pom.xml` fuera de git |
 | 4 | El log no tenía `session_id` | Cookie de sesión `MORFEO_SID` y **7.ª columna** `ID_SESION` en el log |
 | 5 | Solo había 3 líneas de log real | Nuevo módulo **`simulador-usuarios`** que genera tráfico real contra la API |
 | 6 | Puerto y ruta del log fijos | Variables de entorno `PORT`, `TRAFFIC_LOG`, `MAX_THREADS`, `SESSION_TIMEOUT_MIN` |
@@ -74,7 +73,7 @@ la revisión de entradas que se pasó al bloque Python.
 
 ### 2. Log de tráfico fiable
 
-`trafico.log` es la entrada de todo MORFEO, así que se ha revisado para que
+`trafico.json` es la entrada de todo MORFEO, así que se ha revisado para que
 ninguna línea se pierda ni se lea mal:
 
 - **Inyección en el log:** un `id` con `|` o un salto de línea podía partir una
@@ -183,4 +182,4 @@ Lo que lee MORFEO de la parte Java, y que no se debe cambiar sin avisar:
 - `MAX_THREADS` sustituye a `JETTY_MAX_THREADS`.
 - `/actuator/health` es nuevo; el resto de rutas son las de antes.
 - Los planes JMeter necesitan un *HTTP Cookie Manager*: sin él, cada petición
-  cuenta como una sesión distinta en `trafico.log`.
+  cuenta como una sesión distinta en `trafico.json`.

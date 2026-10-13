@@ -33,7 +33,11 @@ CANONICAL_FIELDS: tuple[str, ...] = (
 REQUIRED_FIELDS: tuple[str, ...] = ("timestamp", "method", "path", "status")
 IGNORED_COLUMN = "_"
 
-# trafico.log del backend: TIMESTAMP | METODO | RUTA | STATUS | MS | CLIENTE | SESION.
+# trafico.json del backend (JSON Lines): una clave por campo canónico, salvo el
+# timestamp, que se llama ts_end porque es el FIN de la petición (en UTC).
+BACKEND_JSON_TIMESTAMP = "ts_end"
+
+# Formato pipe, el trafico.log anterior del backend: TIMESTAMP | METODO | RUTA | STATUS | MS | CLIENTE | SESION.
 # Con las columnas por defecto, la última (session_id) es opcional: los logs
 # antiguos de 6 columnas se siguen leyendo, sin sesión.
 DEFAULT_PIPE_COLUMNS: tuple[str, ...] = (
@@ -246,6 +250,18 @@ def resolve_auto(config: ParserConfig, first_line: str) -> ParserConfig:
         return config
     fmt = detect_format(first_line)
     overrides = {name: getattr(config, name) for name in config.user_fields}
-    resolved = _apply_overrides(preset(fmt), overrides)
+    base = preset(fmt)
+    if fmt == "jsonl" and _is_backend_json(first_line):
+        base = replace(base, fields={**base.fields, "timestamp": BACKEND_JSON_TIMESTAMP}, timestamp_is="end")
+    resolved = _apply_overrides(base, overrides)
     resolved.validate()
     return resolved
+
+
+def _is_backend_json(line: str) -> bool:
+    """``True`` si la línea es del ``trafico.json`` del backend (trae ``ts_end``)."""
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(obj, dict) and BACKEND_JSON_TIMESTAMP in obj

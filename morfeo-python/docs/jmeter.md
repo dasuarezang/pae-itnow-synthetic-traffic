@@ -1,11 +1,17 @@
-# morfeo_jmx: plan de JMeter a partir del perfil de MORFEO
+# morfeo jmeter: plan de JMeter a partir del perfil de MORFEO
 
-`morfeo_jmx.py` lee las dos salidas de MORFEO, `profile.json` (de `morfeo train`)
-y `endpoints.json` (de `morfeo scan`), y escribe un plan de JMeter 5.6.3 (`.jmx`)
-que reproduce contra la API el comportamiento de usuario aprendido. Es un único
-fichero de Python 3.11 que solo usa la biblioteca estándar. No importa ni cambia
-código de MORFEO: solo lee los dos JSON, con el formato de
-`morfeo-python/docs/contracts.md`.
+`morfeo jmeter` lee las salidas de MORFEO, `profile.json` (de `morfeo train`),
+`endpoints.json` (de `morfeo scan`) y, si se le da, `requests.csv` (de `morfeo
+analyze`), y escribe un plan de JMeter 5.6.3 (`.jmx`) que reproduce contra la API
+el comportamiento de usuario aprendido. `morfeo generate` lo ejecuta al final
+con las opciones por defecto y deja `plan.jmx` junto a los demás ficheros
+(`--no-jmx` lo omite). Vive en `src/morfeo/jmeter_plan/` y solo usa la
+biblioteca estándar de Python.
+
+Todos los parámetros del plan (modo, carga, hilos, usuarios, importes...) salen
+de `Options` (`plan.py`), que hoy rellenan los flags y las estadísticas del
+perfil. Es el único sitio que habría que alimentar para que otro componente (la
+IA que se prevé más adelante) decida esos parámetros.
 
 El plan es un solo fichero autocontenido y solo usa elementos de JMeter y Groovy
 (JSR223), sin plugins. Con las mismas entradas y opciones, el `.jmx` sale
@@ -15,7 +21,7 @@ idéntico byte a byte.
 
 - **Una iteración de un hilo es una sesión.** El *HTTP Cookie Manager* se vacía
   en cada iteración y la opción "Same user on each iteration" está desactivada,
-  así que cada sesión recibe su propia cookie `MORFEO_SID` y en `trafico.log`
+  así que cada sesión recibe su propia cookie `MORFEO_SID` y en `trafico.json`
   las sesiones no se mezclan.
 - **Orden de las peticiones.** Sigue la cadena de Markov de `profile.json`. La
   primera petición sale de la fila `START`, y cada petición siguiente se sortea
@@ -27,14 +33,16 @@ idéntico byte a byte.
   `sample_from_dist` de MORFEO. La espera cuenta desde el fin de la petición
   anterior hasta el inicio de la siguiente, como en el perfil. La primera
   petición de la sesión no espera.
-- **Usuarios.** Un *setUp Thread Group* da de alta un pool de usuarios
-  (`mjpool_p0001`, `mjpool_p0002`, ...) con el endpoint de alta antes de que
-  empiecen las sesiones. Cada sesión toma un usuario del pool al azar. Si la
-  sesión llega al endpoint de alta, pasa a un id nuevo
+- **Usuarios.** Con `--requests requests.csv`, el pool son los clientes más
+  activos de los logs (hasta `--pool-size`, máximo 1.000) y cada sesión elige uno
+  con la frecuencia con que aparece en ellos: unos pocos muy activos y muchos
+  ocasionales, como en los logs. Sin `requests.csv`, un pool inventado
+  (`mjpool_p0001`, `mjpool_p0002`, ...). Un *setUp Thread Group* los da de alta
+  con el endpoint de alta antes de que empiecen las sesiones (409 si ya
+  existen). Si la sesión llega al endpoint de alta, pasa a un id nuevo
   (`<prefijo>_t<grupo>-<hilo>_<n>`, con el prefijo de la ejecución), lo da de
-  alta y lo usa hasta el final. El prefijo del pool es fijo, así que un pool
-  dado de alta una vez sirve para las ejecuciones siguientes mientras no se
-  vacíe la base de datos.
+  alta y lo usa hasta el final. Un pool dado de alta una vez sirve para las
+  ejecuciones siguientes mientras no se vacíe la base de datos.
 - **Carga.** Por defecto reproduce la curva por hora del perfil con su
   intensidad real (sesiones por hora), con cada hora comprimida en 60 segundos.
   Con `--mode steps` hace una escalera de múltiplos de la hora pico para buscar
@@ -52,7 +60,7 @@ idéntico byte a byte.
 ## Cómo se ejecuta
 
 ```bash
-python3 morfeo_jmx.py build/profile.json build/endpoints.json -o plan.jmx
+morfeo jmeter build/profile.json build/endpoints.json --requests build/requests.csv -o plan.jmx
 ```
 
 Salida con el perfil de la prueba corta del backend:
@@ -65,8 +73,8 @@ Grupo                 Sesiones/h  Sesiones  Sesión s  Hilos  Ventana s  Retardo
 ---------------------------------------------------------------------------------------------
 hora 10                    156.0       2.6       3.0      2         60          0          90
 Plan escrito en plan.jmx. Duración máxima de la prueba: 90 s, más el alta del pool.
-Alta del pool: 200 usuarios (mjpool_p0001 a mjpool_p0200) en el setUp del plan. Esas altas quedan en trafico.log como sesiones de altas seguidas. Antes de pasar el log a MORFEO, quítalas con:
-  awk -F' [|] ' '!($2 == "POST" && $3 == "/api/usuario/crear" && $6 ~ /^mjpool_p[0-9]+$/)' trafico.log > trafico-sin-pool.log
+Alta del pool: 200 usuarios de los logs, elegidos con su frecuencia (user_001 a user_200, de build/requests.csv) en el setUp del plan. Esas altas quedan en trafico.json como sesiones de altas seguidas. Antes de pasar el log a MORFEO, quítalas con:
+  awk '!($0 ~ "\"method\":\"POST\",\"path\":\"/api/usuario/crear\",\"status\":[0-9]+,\"latency_ms\":[0-9.]+,\"client_id\":\"" && $0 !~ "\"client_id\":\"[^\"]*_t[0-9]+-[0-9]+_[0-9]+\",")' trafico.json > trafico-sin-pool.json
 O da de alta el pool aparte con --pool-only y ejecuta este plan con -Jcreate_pool=false.
 ```
 
@@ -81,7 +89,7 @@ Para la API del banco conviene fijar los importes como los elige
 `simulador-usuarios` (ingresos con mediana 80 y alta con mediana 300):
 
 ```bash
-python3 morfeo_jmx.py profile.json endpoints.json -o plan.jmx \
+morfeo jmeter profile.json endpoints.json -o plan.jmx \
   --number cantidad=lognormal:80:0.8 --number saldo_inicial=lognormal:300:1.0
 ```
 
@@ -103,12 +111,17 @@ python3 morfeo_jmx.py profile.json endpoints.json -o plan.jmx \
 | `--max-threads` | `500` | tope de hilos por Thread Group. Si se alcanza, sale un aviso con las sesiones por hora que caben |
 | `--thread-factor` | `2.0` | hilos por cada sesión simultánea de la ley de Little, más uno. Ver "Hilos" |
 | `--latency-margin` | `5` en `steps`, `0` en `curve` | segundos que se suman por petición a la duración de sesión para calcular los hilos. Ver "Hilos" |
-| `--pool-size` | `200` | usuarios del pool |
+| `--requests` | | `requests.csv` de `morfeo analyze`: los usuarios del pool salen de los logs |
+| `--pool-size` | `200` | usuarios del pool: los más activos de `--requests` (máximo 1.000) o inventados |
 | `--pool-only` | | escribe un plan que solo da de alta el pool. Ver "Validar el tráfico generado con MORFEO" |
 | `--create-endpoint` | automático | endpoint de alta, por ejemplo `'POST /api/usuario/crear'`, o `none` para no dar de alta a nadie |
 | `--id-field` | `id` | nombre del campo del cuerpo, de la variable de ruta o del parámetro que lleva el usuario |
 | `--number CAMPO=DIST` | `lognormal:100:1.0` | distribución de un campo numérico del cuerpo: `lognormal:MEDIANA:SIGMA` (mínimo 1) o `uniform:MIN:MAX`. Se puede repetir. `*` cambia la distribución por defecto |
 | `--max-steps` | 3 veces la sesión más larga, mínimo 50 | peticiones máximas por sesión |
+| `--skip-unmatched` | | no reproducir las rutas de los logs que no están en el jar (por defecto se reproducen, como los bots) |
+| `--no-balance` | | importes de retirada sorteados sin mirar el saldo visto |
+| `--spend-known` | `1 - error_rate` | probabilidad de que una retirada quepa en el saldo visto |
+| `--spend-fraction` | `0.05:0.55` | parte del saldo visto que se retira |
 | `--seed` | `42` | semilla de los sorteos. Se puede cambiar al ejecutar con `-Jseed` |
 
 El endpoint de alta se detecta solo: el primer `POST` cuya ruta contiene
@@ -170,23 +183,25 @@ jmeter -n -t plan.jmx -l results.jtl -j jmeter.log \
 ## Validar el tráfico generado con MORFEO
 
 El setUp da de alta el pool a través de la API, como cualquier cliente, así
-que el backend escribe esas altas en `trafico.log`. Cada hilo del setUp manda
+que el backend escribe esas altas en `trafico.json`. Cada hilo del setUp manda
 todas sus altas con la misma cookie: con el pool por defecto son 4 sesiones de
 50 altas seguidas, casi sin espera entre ellas. Para la prueba de carga no
 importan, porque acaban antes de que empiecen las sesiones. Pero si se pasa
-ese `trafico.log` a `morfeo analyze` y `morfeo train`, cuentan como sesiones de
+ese `trafico.json` a `morfeo analyze` y `morfeo train`, cuentan como sesiones de
 usuario: añaden transiciones de alta a alta, que el perfil no tiene, y esperas
 casi nulas después de un alta. Las altas son raras en el perfil, así que estas
 sesiones dominan la fila del alta aunque la prueba tenga miles de sesiones.
 Hay dos formas de dejarlas fuera.
 
 **Quitarlas del log.** El conversor imprime la orden exacta. Quita las líneas
-del endpoint de alta cuyo cliente es un id del pool (`mjpool_p` y cifras):
+del endpoint de alta cuyo cliente no es un id creado dentro de una sesión (esos
+acaban en `_t<grupo>-<hilo>_<n>`): todas las demás altas son del pool, sean
+usuarios de los logs o `mjpool_p0001`:
 
 ```bash
-awk -F' [|] ' '!($2 == "POST" && $3 == "/api/usuario/crear" && $6 ~ /^mjpool_p[0-9]+$/)' \
-  trafico.log > trafico-sin-pool.log
-morfeo analyze trafico-sin-pool.log --endpoints endpoints.json -o analisis
+awk '!($0 ~ "\"method\":\"POST\",\"path\":\"/api/usuario/crear\",\"status\":[0-9]+,\"latency_ms\":[0-9.]+,\"client_id\":\"" && $0 !~ "\"client_id\":\"[^\"]*_t[0-9]+-[0-9]+_[0-9]+\",")' \
+  trafico.json > trafico-sin-pool.json
+morfeo analyze trafico-sin-pool.json --endpoints endpoints.json -o analisis
 ```
 
 Ninguna sesión del plan da de alta un id del pool (las altas en sesión usan
@@ -199,17 +214,17 @@ que solo da de alta el pool. Se ejecuta antes de empezar a medir, y el plan de
 tráfico se ejecuta con `-Jcreate_pool=false`:
 
 ```bash
-python3 morfeo_jmx.py profile.json endpoints.json -o pool.jmx --pool-only
-python3 morfeo_jmx.py profile.json endpoints.json -o plan.jmx
+morfeo jmeter profile.json endpoints.json --requests requests.csv -o pool.jmx --pool-only
+morfeo jmeter profile.json endpoints.json --requests requests.csv -o plan.jmx
 jmeter -n -t pool.jmx -l pool.jtl -Jhost=... -Jport=...
 sleep 1
-n=$(wc -l < trafico.log)
+n=$(wc -l < trafico.json)
 jmeter -n -t plan.jmx -l results.jtl -Jhost=... -Jport=... -Jcreate_pool=false
 sleep 1
-tail -n +$((n + 1)) trafico.log > trafico-prueba.log
+tail -n +$((n + 1)) trafico.json > trafico-prueba.json
 ```
 
-El backend tiene `trafico.log` abierto mientras corre, así que mover el
+El backend tiene `trafico.json` abierto mientras corre, así que mover el
 fichero entre las dos ejecuciones no sirve: seguiría escribiendo en el fichero
 movido. Por eso se cuentan las líneas antes de la prueba y se corta después.
 Cuando no le llegan peticiones, el backend vuelca el log en menos de medio
@@ -291,14 +306,33 @@ Test Plan            variables morfeo_modelo, morfeo_prefijo, morfeo_prefijo_poo
   parámetros de query, de cabecera y de formulario toman el ejemplo o el valor
   por defecto; los opcionales sin ninguno de los dos no se envían, y los
   obligatorios sin valor llevan el primer valor del `enum`, `true` si son
-  booleanos o `1`. El cuerpo
-  JSON sale de `body.example`: el campo id del primer nivel pasa al usuario de
-  la sesión y cada campo numérico se sortea antes de cada petición. Las
-  peticiones con cuerpo JSON llevan `Content-Type: application/json`.
-- **Estados sin endpoint.** Solo se reproducen los estados que están en el
-  perfil y en `endpoints.json` (un endpoint `ANY` vale para cualquier método,
-  con el método del perfil). Las transiciones a los demás se quitan, la fila se
-  renormaliza y sale un aviso.
+  booleanos o `1`. Las peticiones con cuerpo JSON llevan
+  `Content-Type: application/json`.
+- **Cuerpos.** Salen de `body.example` y de su esquema. El campo id del primer
+  nivel pasa al usuario de la sesión. Cada campo numérico se sortea antes de la
+  petición: con `--number` si se da; si no, uniforme entre el `min` y el `max`
+  del esquema; si no, lognormal con la mediana de un saldo inicial (300, σ 1,0)
+  si el nombre del campo lo es (`saldo_inicial`, `initial`, `balance`...) o la
+  de un movimiento (80, σ 0,8), nunca por debajo del `min` del esquema (1 para
+  enteros, 0,01 para decimales positivos). Los textos con `enum`, `uuid`,
+  `email`, `date`, `date-time` o longitud mínima/máxima se sortean también; los
+  demás se copian del ejemplo.
+- **Saldo y retiradas.** Cada respuesta con `"saldo"` o `"saldo_actual"` actualiza
+  el saldo que la sesión ha visto (se borra al empezar la sesión). El importe de
+  una retirada (un POST cuya ruta contiene `retir`, `withdraw`, `debit`,
+  `charge` o `cargo`) es, con probabilidad `1 - error_rate` del endpoint en el
+  perfil, una parte del saldo visto (de `--spend-fraction`, 5 % a 55 % por
+  defecto); en el resto, un importe sorteado que puede no tener fondos. Así la
+  proporción de 400 por falta de fondos sale de los logs y no de una constante.
+  `--no-balance` lo desactiva.
+- **Rutas sin endpoint.** Un estado que el perfil marca como `matched: false`
+  (rutas de los logs que no están en el jar, como los bots que piden
+  `/wp-admin`) se reproduce como una petición sin parámetros ni cuerpo, con aviso;
+  el servidor responde 404, que cuenta como acierto. `--skip-unmatched` los
+  quita. Un estado que no está en `endpoints.json` y tampoco es `matched: false`
+  se descarta: sus transiciones se quitan, la fila se renormaliza y sale un
+  aviso. `morfeo train` excluye por defecto las rutas sin endpoint; con
+  `--keep-unmatched` entran en el perfil y, por tanto, en el plan.
 - **Llegadas.** Cada Thread Group tiene un solo proceso de Poisson de tasa R,
   guardado en las propiedades de JMeter y compartido por sus N hilos. El hilo
   que queda libre toma la siguiente llegada prevista y espera hasta su hora.
@@ -384,19 +418,20 @@ Test Plan            variables morfeo_modelo, morfeo_prefijo, morfeo_prefijo_poo
   sorteos de cada hilo se repiten en cada ejecución (qué hilo toma cada llegada
   depende de los tiempos). Para comparar ejecuciones independientes hay que
   cambiar `-Jseed`.
-- **Cuerpos.** Solo el campo id del primer nivel lleva el usuario. Los demás
-  textos salen del ejemplo de `endpoints.json` (`"string"`). Los números se
-  sortean por nombre de campo, igual en todos los endpoints: `cantidad` tiene
-  la misma distribución en ingresos y retiradas. El plan no retira una parte del
-  saldo visto, como hace `simulador-usuarios`, así que la proporción de 400 por
-  fondos insuficientes no tiene por qué coincidir con la del perfil.
-- **Pool.** Cada sesión elige un usuario al azar con reemplazo: dos sesiones
-  simultáneas pueden usar el mismo usuario. Los saldos del pool cambian de una
-  ejecución a otra si no se vacía la base de datos. Sin endpoint de alta el pool
-  no se crea y las peticiones a esos ids darán 404, que cuentan como acierto.
-- **Filtro del pool.** La orden de `awk` compara la ruta del endpoint de alta y
-  el id del cliente con el prefijo por defecto. Con otro `-Jpool_prefix` hay que
-  cambiarla.
+- **Cuerpos.** Los logs no guardan cuerpos ni valores, así que los importes y
+  los textos salen del esquema y de medianas por defecto, no de datos medidos.
+  Los números se sortean por nombre de campo, igual en todos los endpoints
+  (`cantidad` tiene la misma distribución en ingresos y retiradas). Si se
+  conocen los importes reales, se fijan con `--number`.
+- **Pool.** Cada sesión elige un usuario con reemplazo (con la frecuencia de los
+  logs si hay `--requests`): dos sesiones simultáneas pueden usar el mismo
+  usuario. Los saldos del pool cambian de una ejecución a otra si no se vacía la
+  base de datos. Los usuarios del pool se crean con el saldo inicial sorteado, no
+  con el que tenían en los logs. Sin endpoint de alta el pool no se crea y las
+  peticiones a esos ids darán 404, que cuentan como acierto.
+- **Filtro del pool.** La orden de `awk` quita las altas del endpoint de alta
+  cuyo cliente no acaba en `_t<grupo>-<hilo>_<n>`. Si un usuario de los logs se
+  llamara así, sus altas del pool se conservarían.
 - **Otros cuerpos y parámetros.** Un cuerpo que no es JSON se envía con el texto
   del ejemplo. Los parámetros de tipo cookie no se envían.
 - **Modelo de primer orden.** La espera solo depende del estado anterior, y
@@ -412,14 +447,14 @@ Test Plan            variables morfeo_modelo, morfeo_prefijo, morfeo_prefijo_poo
 
 ## Comprobaciones hechas
 
-- `python -m pytest test_morfeo_jmx.py` (44 pruebas): XML bien formado con la
+- `python -m pytest tests/jmeter_plan` (43 pruebas, 5 más con JMeter): XML bien formado con la
   estructura `hashTree`, modelo igual al perfil (filas que suman 1 y
   renormalización), hilos, márgenes de latencia y retardos de los dos modos,
   sustitución del usuario y de los números, parámetros opcionales, detección
-  del endpoint de alta, plan `--pool-only`, la orden de `awk` aplicada a un log
+  del endpoint de alta, plan `--pool-only`, la orden de `grep` aplicada a un log
   de ejemplo y salida determinista. Si encuentra JMeter (variables
   `JMETER_HOME` o `JMETER_BIN`, `jmeter` en el `PATH`, o
-  `../tools/apache-jmeter-5.6.3`), ejecuta además seis planes cortos contra un
+  `tools/apache-jmeter-5.6.3` junto al repositorio), ejecuta además seis planes cortos contra un
   puerto cerrado: los dos modos con su resumen, el pool aparte con
   `-Jcreate_pool=false`, sesiones más lentas de lo previsto con y sin margen de
   latencia, y la propiedad de servidor del modo distribuido. Si no, esas
@@ -442,23 +477,23 @@ Test Plan            variables morfeo_modelo, morfeo_prefijo, morfeo_prefijo_poo
   (221 hilos) empezaron las 220 llegadas sorteadas, todas dentro del escalón.
   El plan anterior (21 hilos) empezó 101 dentro y 57 después.
 - **Alta del pool y validación.** Contra una imitación de la API (mismos
-  endpoints, cookie `MORFEO_SID` y formato de `trafico.log` que el backend), con
+  endpoints, cookie `MORFEO_SID` y formato de `trafico.json` que el backend), con
   el perfil de la prueba corta multiplicado por 50 (7.800 sesiones por hora
   durante 180 s):
   - Con el pool aparte (`--pool-only` y después `-Jcreate_pool=false`), el
-    `trafico.log` de la prueba tiene 385 sesiones, ninguna alta del pool y
+    `trafico.json` de la prueba tiene 385 sesiones, ninguna alta del pool y
     ningún 404. `morfeo validate` contra el perfil de entrada da distancia KS de
     las esperas 0,022, de la longitud de sesión 0,031 y variación total
     ponderada de las transiciones 0,037 (máximo por celda 0,042): las tres
     comprobaciones salen bien.
-  - Con el plan por defecto, el `trafico.log` sin tocar tiene 389 sesiones: 4
+  - Con el plan por defecto, el `trafico.json` sin tocar tiene 389 sesiones: 4
     son las 200 altas del setUp, y 196 de las 355 transiciones que salen de un
     alta van a otra alta. `morfeo validate` da 0,191 en las esperas y 0,147 en
     las transiciones (máximo 0,546) y fallan esas dos comprobaciones. Después
-    de la orden de `awk` quedan 385 sesiones, con 0,024, 0,031 y 0,042 (máximo
+    de la orden de `grep` quedan 385 sesiones, con 0,024, 0,031 y 0,042 (máximo
     0,046), y las tres salen bien.
   - La versión anterior de esta guía decía que `morfeo analyze` y `morfeo
-    train` sobre el `trafico.log` generado daban la misma matriz. Esa
+    train` sobre el `trafico.json` generado daban la misma matriz. Esa
     comprobación usaba un log al que se le habían quitado a mano las 50 altas
     del pool, y la guía no lo decía. Las cifras de arriba la sustituyen.
 - **Modo distribuido.** Dos `jmeter-server` en la misma máquina (puertos 1199
@@ -470,3 +505,13 @@ Test Plan            variables morfeo_modelo, morfeo_prefijo, morfeo_prefijo_poo
   y en una segunda ejecución cada servidor repitió la suya. Con el plan
   anterior los dos servidores enviaban exactamente las mismas sesiones.
 - La prueba de extremo a extremo contra el backend real la hace otra persona.
+- **Scripts de Groovy.** Con Groovy 4.0.22 (el de JMeter 5.6.3) y objetos de JMeter
+  simulados, todos los scripts compilan y se ejecutaron: el inicio de sesión
+  elige usuarios con 80/10/10 % de un pool con esos pesos (3.194 / 417 / 389 de
+  4.000), el saldo se lee de `saldo` y de `saldo_actual`, el 99,8 % de las
+  retiradas con saldo conocido caben en él, los textos salen con el formato del
+  esquema y el setUp usa los ids de la lista. No es una ejecución con JMeter:
+  esas pruebas siguen pendientes.
+- **Cadena completa con logs sintéticos.** `morfeo synth-logs` (por defecto en el
+  formato `trafico.json` del backend) y `morfeo generate --jar bank-api-stress.jar`
+  producen `plan.jmx` con los 200 usuarios más activos del log.

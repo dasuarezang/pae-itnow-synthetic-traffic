@@ -23,7 +23,7 @@ Flujo:
 app.jar  --scan-->     endpoints.json
 logs     --analyze-->  requests.csv + analysis.json    (usa endpoints.json si existe)
 requests.csv --train--> profile.json + validation.json
-profile.json + endpoints.json --> bloque JMeter (fuera de este módulo)
+profile.json + endpoints.json (+ requests.csv) --jmeter--> plan.jmx
 ```
 
 ## 1. endpoints.json (jar_scanner)
@@ -109,26 +109,39 @@ Subconjunto de JSON Schema con campos propios:
 | `truncated` | `true` si se alcanzó la profundidad máxima |
 | `unresolved` | `true` si la clase no está en el jar |
 
-## 1b. trafico.log (backend, entrada de log_analyzer)
+## 1b. trafico.json (backend, entrada de log_analyzer)
 
-Formato `pipe` que escribe el backend Spring Boot, una línea por petición:
+JSON Lines que escribe el backend Spring Boot: un objeto JSON por línea y por
+petición, con estas siete claves en este orden. No es un único array JSON, para
+que el backend pueda añadir líneas sin reescribir el fichero.
 
 ```
-TIMESTAMP_ISO8601 | METODO_HTTP | ENDPOINT | STATUS_CODE | TIEMPO_MS | ID_CLIENTE | ID_SESION
-2026-10-01T09:25:34.548091Z | POST | /api/retirada | 400 | 0.734 | user_002 | 4ce89f0ec4024fdb9d390429d50db6a6
+{"ts_end":"2026-10-01T09:25:34.548091Z","method":"POST","path":"/api/retirada","status":400,"latency_ms":0.734,"client_id":"user_002","session_id":"4ce89f0ec4024fdb9d390429d50db6a6"}
 ```
 
-- `TIMESTAMP_ISO8601`: **fin** de la petición, en UTC, con microsegundos.
-- `TIEMPO_MS`: latencia en milisegundos con 3 decimales.
-- `ID_CLIENTE`: `UNKNOWN` si no hay.
-- `ID_SESION`: cookie `MORFEO_SID` del servidor, 32 caracteres hexadecimales.
-  Caduca tras 30 minutos sin peticiones. Una petición sin cookie recibe un id
-  nuevo, así que un cliente sin gestión de cookies (por ejemplo JMeter sin
-  *HTTP Cookie Manager*) genera una sesión por petición.
+| Clave | Tipo | Descripción |
+|---|---|---|
+| `ts_end` | texto | **fin** de la petición, ISO 8601 en UTC con microsegundos |
+| `method` | texto | método HTTP |
+| `path` | texto | ruta tal como llegó, sin query string |
+| `status` | entero | código HTTP |
+| `latency_ms` | real | latencia en milisegundos, con 3 decimales |
+| `client_id` | texto | `UNKNOWN` si no hay |
+| `session_id` | texto | cookie `MORFEO_SID` del servidor, 32 caracteres hexadecimales |
 
-Las líneas de 6 columnas (sin `ID_SESION`, versión anterior del backend) se
-siguen aceptando con la configuración por defecto: se agrupan por cliente con
-el corte por inactividad. Si se fija `pipe_columns`, se exige ese número.
+- Los textos van escapados como JSON (`"`, `\` y caracteres de control), así que
+  una ruta o un id con `|` o con un salto de línea no rompe la línea.
+- `session_id` caduca tras 30 minutos sin peticiones. Una petición sin cookie
+  recibe un id nuevo, así que un cliente sin gestión de cookies (por ejemplo
+  JMeter sin *HTTP Cookie Manager*) genera una sesión por petición.
+- `log_analyzer` lo detecta solo (formato `jsonl`): al ver la clave `ts_end`
+  lee el timestamp como fin de la petición. No hace falta configuración.
+
+**Formato anterior (`trafico.log`, `pipe`).** Hasta ahora el backend escribía
+`TIMESTAMP | METODO | ENDPOINT | STATUS | TIEMPO_MS | ID_CLIENTE | ID_SESION`.
+`log_analyzer` lo sigue leyendo (también con 6 columnas, sin `ID_SESION`, que se
+agrupan por cliente con el corte por inactividad), pero el backend ya no lo
+escribe. Si se fija `pipe_columns`, se exige ese número de columnas.
 
 ## 2. requests.csv (log_analyzer)
 
@@ -162,7 +175,7 @@ Se lee y escribe con `morfeo.common.read_requests_csv` y
 {
   "schema_version": 1,
   "generator": "morfeo.log_analyzer",
-  "input": {"files": ["trafico.log"], "format": "pipe", "timestamp_is": "end", "timezone": "UTC", "session_gap_s": 1800, "session_source": "session_id | client_gap | single"},
+  "input": {"files": ["trafico.json"], "format": "jsonl | pipe", "timestamp_is": "end", "timezone": "UTC", "session_gap_s": 1800, "session_source": "session_id | client_gap | single"},
   "totals": {"requests": 0, "sessions": 0, "clients": 0, "start": "…Z", "end": "…Z", "duration_s": 0, "unmatched_requests": 0, "error_requests": 0, "server_error_requests": 0},
   "rps": {"mean": 0, "active_mean": 0, "p50": 0, "p95": 0, "p99": 0, "max": 0},
   "requests_per_hour": {

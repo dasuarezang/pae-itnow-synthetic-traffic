@@ -1,4 +1,4 @@
-"""Pruebas de morfeo_jmx: XML, modelo embebido, carga, peticiones y JMeter real si está instalado."""
+"""Pruebas de morfeo.jmeter_plan: XML, modelo embebido, carga, peticiones y JMeter real si está instalado."""
 
 from __future__ import annotations
 
@@ -18,9 +18,14 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+DOCS = HERE.parents[1] / "docs"
 
-import morfeo_jmx as mj  # noqa: E402
+from morfeo.cli import main as morfeo_main  # noqa: E402
+from morfeo.jmeter_plan import plan as mj  # noqa: E402
+
+
+def jmeter_main(argv):
+    return morfeo_main(["jmeter", *argv])
 
 SALDO = "GET /api/saldo/{id}"
 INGRESO = "POST /api/ingreso"
@@ -307,7 +312,7 @@ def test_embedded_model_matches_profile_without_dropped_states():
 
 def test_unknown_state_is_dropped_and_rows_renormalised():
     profile = bank_profile(with_bot=True)
-    plan = convert(profile)
+    plan = convert(profile, replay_unmatched=False)
     assert plan.dropped == [BOT]
     assert BOT not in plan.states
     assert any(BOT in w and "endpoints.json" in w for w in plan.warnings)
@@ -327,7 +332,7 @@ def test_unknown_state_is_dropped_and_rows_renormalised():
 def test_row_with_only_unknown_targets_ends_the_session():
     profile = bank_profile()
     profile["transition_matrix"][RETIRADA] = {BOT: 1.0}
-    plan = convert(profile)
+    plan = convert(profile, replay_unmatched=False)
     states = plan.model["estados"]
     assert rows_from(plan.model["filas"][states.index(RETIRADA)]) == {plan.model["fin"]: 1.0}
     assert any(w.startswith(RETIRADA) and "fin de sesión" in w for w in plan.warnings)
@@ -337,7 +342,7 @@ def test_start_without_known_states_is_an_error():
     profile = bank_profile()
     profile["transition_matrix"]["START"] = {BOT: 1.0}
     with pytest.raises(ValueError, match="START"):
-        convert(profile)
+        convert(profile, replay_unmatched=False)
 
 
 def test_missing_think_time_by_state_falls_back_to_null():
@@ -525,13 +530,21 @@ def test_number_distributions_in_model():
     plan = convert(numbers=numbers)
     model = plan.model
     i = model["estados"].index(INGRESO)
-    assert model["numeros"][f"s{i}"] == [["morfeo_num_cantidad", "uniform", 5.0, 50.0, False]]
+    assert model["numeros"][f"s{i}"] == [["morfeo_num_cantidad", "uniform", 5.0, 50.0, False, 1.0, -1.0]]
     c = model["estados"].index(CREAR)
-    assert model["numeros"][f"s{c}"] == [["morfeo_num_saldo_inicial", "lognormal", 300.0, 0.5, False]]
+    assert model["numeros"][f"s{c}"] == [["morfeo_num_saldo_inicial", "lognormal", 300.0, 0.5, False, 1.0, -1.0]]
     assert model["numeros"]["alta"] == model["numeros"][f"s{c}"]
     assert f"s{model['estados'].index(SALDO)}" not in model["numeros"]
     default = convert().model
-    assert default["numeros"][f"s{i}"][0][1:] == ["lognormal", 100.0, 1.0, False]
+    # sin --number ni esquema: la mediana de un movimiento, o la de un saldo inicial por el nombre del campo
+    assert default["numeros"][f"s{i}"][0][1:] == ["lognormal", 80.0, 0.8, False, 1.0, -1.0]
+    assert default["numeros"][f"s{c}"][0][1:] == ["lognormal", 300.0, 1.0, False, 1.0, -1.0]
+    # la retirada reparte su importe sobre el saldo visto, con 1 - error_rate del perfil
+    r = default["estados"].index(RETIRADA)
+    assert default["numeros"][f"s{r}"][0][6] == pytest.approx(0.99)  # error_rate 0 del perfil de prueba, con tope 0,99
+    assert convert(spend_known=0.7).model["numeros"][f"s{r}"][0][6] == 0.7
+    assert convert(balance_aware=False).model["numeros"][f"s{r}"][0][6] == -1.0
+    assert default["gasto_fraccion"] == [0.05, 0.55]
 
 
 def test_parse_number_spec_errors():
@@ -549,7 +562,7 @@ def test_body_template_nested_integers_and_escapes():
         "activo": True,
         "nota": "a$b\\c",
     }
-    text, fields, has_user = mj.body_template(example, "id", {"precio": mj.NumberDist("uniform", 1, 9)})
+    text, fields, has_user, _ = mj.body_template(example, "id", {"precio": mj.NumberDist("uniform", 1, 9)})
     assert has_user
     assert [(f.var, f.name, f.integer) for f in fields] == [
         ("morfeo_num_cliente_edad", "edad", True),
@@ -563,7 +576,7 @@ def test_body_template_nested_integers_and_escapes():
         '"items":[{"precio":${morfeo_num_items_0_precio}},${morfeo_num_items_1}],"activo":true,"nota":"a\\\\u0024b\\\\\\\\c"}'
     )
     # sin variables, el texto va tal cual (JMeter no lo procesa)
-    plain, fields, has_user = mj.body_template({"nota": "a\\b"}, "id", {})
+    plain, fields, has_user, _ = mj.body_template({"nota": "a\\b"}, "id", {})
     assert plain == '{"nota":"a\\\\b"}' and not fields and not has_user
 
 
@@ -705,39 +718,43 @@ def test_pool_only_plan():
 
 
 def log_line(method: str, path: str, status: str, client: str, sid: str) -> str:
-    return f"2026-10-13T10:00:00.000000Z | {method} | {path} | {status} | 1.234 | {client} | {sid}"
+    return (
+        f'{{"ts_end":"2026-10-13T10:00:00.000000Z","method":"{method}","path":"{path}","status":{status},'
+        f'"latency_ms":1.234,"client_id":"{client}","session_id":"{sid}"}}'
+    )
 
 
 def apply_filter(cmd: str, lines: list[str], folder: Path) -> list[str]:
-    (folder / "trafico.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    subprocess.run(["sh", "-c", cmd], cwd=folder, check=True)
-    return (folder / "trafico-sin-pool.log").read_text(encoding="utf-8").splitlines()
+    (folder / "trafico.json").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    subprocess.run(["sh", "-c", cmd], cwd=folder, check=True, env={**os.environ, "LC_ALL": "C"})
+    return (folder / "trafico-sin-pool.json").read_text(encoding="utf-8").splitlines()
 
 
 def test_pool_filter_command(tmp_path):
     plan = convert()
     cmd = plan.pool_filter
     assert cmd == mj.pool_filter_command("POST", "/api/usuario/crear")
-    assert cmd.startswith("awk -F' [|] '") and cmd.endswith("trafico.log > trafico-sin-pool.log")
+    assert cmd.startswith("awk '") and cmd.endswith(" trafico.json > trafico-sin-pool.json")
     assert convert(create_endpoint="none").pool_filter is None
     if shutil.which("awk") is None or shutil.which("sh") is None:
         pytest.skip("sin awk")
+    # solo sobreviven las altas dentro de una sesión (<prefijo>_t<grupo>-<hilo>_<n>); el resto es del pool
     lines = [
-        log_line("POST", "/api/usuario/crear", "201", "mjpool_p0001", "a" * 32),  # alta del pool: fuera
-        log_line("POST", "/api/usuario/crear", "409", "mjpool_p0002", "a" * 32),  # alta del pool repetida: fuera
+        log_line("POST", "/api/usuario/crear", "201", "mjpool_p0001", "a" * 32),  # alta del pool inventado: fuera
+        log_line("POST", "/api/usuario/crear", "409", "user_007", "a" * 32),  # alta de un usuario de los logs: fuera
         log_line("POST", "/api/usuario/crear", "201", "jm20261013_t1-1_1", "b" * 32),  # alta en sesión
-        log_line("GET", "/api/saldo/mjpool_p0001", "200", "mjpool_p0001", "b" * 32),  # sesión con usuario del pool
-        log_line("POST", "/api/ingreso", "200", "mjpool_p0001", "b" * 32),
-        log_line("POST", "/api/usuario/crear", "201", "mjpool_p0003x", "c" * 32),  # no es un id del pool
-        log_line("POST", "/api/usuario/crearlo", "201", "mjpool_p0004", "c" * 32),  # otra ruta
-        log_line("PUT", "/api/usuario/crear", "405", "mjpool_p0005", "c" * 32),  # otro método
+        log_line("POST", "/api/usuario/crear", "201", "jm20261013_127-0-0-1-1199_t2-3_4", "b" * 32),  # en sesión, distribuido
+        log_line("GET", "/api/saldo/user_007", "200", "user_007", "b" * 32),  # sesión con usuario del pool
+        log_line("POST", "/api/ingreso", "200", "user_007", "b" * 32),
+        log_line("POST", "/api/usuario/crearlo", "201", "user_008", "c" * 32),  # otra ruta
+        log_line("PUT", "/api/usuario/crear", "405", "user_009", "c" * 32),  # otro método
     ]
     assert apply_filter(cmd, lines, tmp_path) == lines[2:]
-    # ruta con variable, otro método y un prefijo con caracteres especiales
-    cmd2 = mj.pool_filter_command("PUT", "/api/usuarios/{id}/alta", pool_prefix="p.x")
+    # ruta con variable y otro método
+    cmd2 = mj.pool_filter_command("PUT", "/api/usuarios/{id}/alta")
     lines2 = [
         log_line("PUT", "/api/usuarios/p.x_p0001/alta", "201", "p.x_p0001", "a" * 32),
-        log_line("PUT", "/api/usuarios/pzx_p0001/alta", "201", "pzx_p0001", "a" * 32),
+        log_line("PUT", "/api/usuarios/jm1_t1-1_1/alta", "201", "jm1_t1-1_1", "a" * 32),
         log_line("PUT", "/api/usuarios/a/b/alta", "201", "p.x_p0002", "a" * 32),
     ]
     assert apply_filter(cmd2, lines2, tmp_path) == lines2[1:]
@@ -749,7 +766,7 @@ def test_create_method_follows_endpoint():
     plan = convert(endpoints=eps, create_endpoint="PUT /api/usuarios/alta")
     setup = samplers(parse(plan))["alta pool PUT /api/usuarios/alta"]
     assert prop(setup, "HTTPSampler.method") == "PUT"
-    assert '"PUT"' in plan.pool_filter and '"/api/usuarios/alta"' in plan.pool_filter
+    assert '\\"method\\":\\"PUT\\"' in plan.pool_filter and "/api/usuarios/alta" in plan.pool_filter
     assert mj.create_method({"method": "ANY"}) == "POST"
 
 
@@ -794,7 +811,7 @@ def test_optional_header_and_form_without_value_are_not_sent():
 
 
 def test_leeme_describes_dollar_escape():
-    text = (HERE / "LEEME.md").read_text(encoding="utf-8")
+    text = (DOCS / "jmeter.md").read_text(encoding="utf-8")
     assert "`\\u0024`" in text
     assert mj.model_json({"a": "x$y"}) == '{"a":"x\\u0024y"}'
 
@@ -838,29 +855,29 @@ def test_cli_writes_identical_files(tmp_path, capsys):
     eps.write_text(json.dumps(bank_endpoints()), encoding="utf-8")
     out1, out2 = tmp_path / "a.jmx", tmp_path / "b.jmx"
     args = ["--number", "cantidad=lognormal:80:0.8", "--hours", "9-11"]
-    assert mj.main([str(prof), str(eps), "-o", str(out1), *args]) == 0
+    assert jmeter_main([str(prof), str(eps), "-o", str(out1), *args]) == 0
     printed = capsys.readouterr()
     assert "Endpoint de alta: POST /api/usuario/crear (detectado automáticamente)" in printed.out
     assert "hora 10" in printed.out and "Hilos" in printed.out and "Sesión s" in printed.out
     assert "GET /wp-admin" in printed.err
-    # cómo quitar las altas del pool de trafico.log, o cómo evitarlas
-    assert "200 usuarios (mjpool_p0001 a mjpool_p0200)" in printed.out
+    # cómo quitar las altas del pool de trafico.json, o cómo evitarlas
+    assert "200 usuarios inventados (mjpool_p0001 a mjpool_p0200)" in printed.out
     assert mj.pool_filter_command("POST", "/api/usuario/crear") in printed.out
     assert "--pool-only" in printed.out and "-Jcreate_pool=false" in printed.out
-    assert mj.main([str(prof), str(eps), "-o", str(out2), *args]) == 0
+    assert jmeter_main([str(prof), str(eps), "-o", str(out2), *args]) == 0
     assert out1.read_bytes() == out2.read_bytes()
     capsys.readouterr()
     pool = tmp_path / "pool.jmx"
-    assert mj.main([str(prof), str(eps), "-o", str(pool), "--pool-only", "--pool-size", "50"]) == 0
+    assert jmeter_main([str(prof), str(eps), "-o", str(pool), "--pool-only", "--pool-size", "50"]) == 0
     printed = capsys.readouterr().out
-    assert "solo da de alta 50 usuarios del pool (mjpool_p0001 a mjpool_p0050)" in printed
+    assert "solo da de alta 50 usuarios inventados (mjpool_p0001 a mjpool_p0050)" in printed
     assert "Hilos" not in printed
     assert ET.fromstring(pool.read_bytes()).find(".//ThreadGroup") is None
-    assert mj.main([str(prof), str(eps), "-o", str(out2), "--steps", "1,0"]) == 1
+    assert jmeter_main([str(prof), str(eps), "-o", str(out2), "--steps", "1,0"]) == 1
     assert "--steps" in capsys.readouterr().err
-    assert mj.main([str(prof), str(eps), "-o", str(out2), "--latency-margin", "-1"]) == 1
+    assert jmeter_main([str(prof), str(eps), "-o", str(out2), "--latency-margin", "-1"]) == 1
     assert "--latency-margin" in capsys.readouterr().err
-    assert mj.main([str(tmp_path / "no.json"), str(eps)]) == 1
+    assert jmeter_main([str(tmp_path / "no.json"), str(eps)]) == 1
 
 
 # --------------------------------------------------------------------------
@@ -1027,3 +1044,108 @@ def test_jmeter_server_property_changes_seed_and_prefix(tmp_path):
         first = sorted(rows, key=lambda r: int(r["timeStamp"]))[:5]
         users[name] = [(r["label"], r["morfeo_usuario"].replace("_10-0-0-1-1099", "")) for r in first]
     assert users["local"] != users["servidor"]
+
+
+# --------------------------------------------------------------------------
+# Realismo: usuarios de los logs, esquema, saldo y rutas sin endpoint
+# --------------------------------------------------------------------------
+
+
+def write_requests(tmp_path: Path, rows: list[tuple[str, str]]) -> Path:
+    path = tmp_path / "requests.csv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["session_id", "client_id"])
+        w.writerows(rows)
+    return path
+
+
+def test_user_pool_comes_from_requests_csv_with_session_weights(tmp_path):
+    rows = [("s1", "user_001"), ("s1", "user_001"), ("s2", "user_001"), ("s3", "user_002"), ("s4", "user_003"), ("s5", "user_003"),
+            ("s6", ""), ("s7", "mal id"), ("s8", "user_004")]
+    warnings: list[str] = []
+    users = mj.load_user_pool(write_requests(tmp_path, rows), 3, warnings)
+    # más sesiones primero, desempate por id; sin cliente ni ids no seguros; solo los 3 mejores
+    assert users.ids == ["user_001", "user_003", "user_002"] and users.sessions == [2, 2, 1]
+    assert any("no seguros" in w for w in warnings)
+    assert mj.load_user_pool(write_requests(tmp_path, [("s", "")]), 5, []) is None
+    plan = mj.convert(bank_profile(), bank_endpoints(), mj.Options(pool_size=3), users)
+    model = plan.model
+    assert model["usuarios"] == users.ids and model["pool"] == 3
+    assert model["usuarios_acum"] == pytest.approx([0.4, 0.8, 1.0]) and model["usuarios_acum"][-1] == 1.0
+    root = parse(plan)
+    assert "alta de 3 usuarios del pool" in next(t.get("testname") for t in root.iter("SetupThreadGroup"))
+    # sin lista, el modelo no lleva usuarios y el pool es inventado
+    assert convert().model["usuarios"] is None and convert().model["usuarios_acum"] is None
+
+
+def test_numbers_and_texts_follow_the_schema():
+    body = {
+        "java_type": "x.Dto",
+        "content_type": "application/json",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "importe": {"type": "number", "constraints": {"min": 5, "max": 50}},
+                "edad": {"type": "integer", "constraints": {"min": 18}},
+                "tipo": {"type": "string", "enum": ["A", "B"]},
+                "ref": {"type": "string", "format": "uuid"},
+                "correo": {"type": "string", "constraints": {"email": True}},
+                "alias": {"type": "string", "constraints": {"min_length": 3, "max_length": 8}},
+                "nota": {"type": "string"},
+            },
+        },
+        "example": {"id": "string", "importe": 1.0, "edad": 20, "tipo": "A", "ref": "x", "correo": "a@b.c", "alias": "abc", "nota": "texto"},
+    }
+    text, fields, has_user, texts = mj.body_template(body["example"], "id", {}, body["schema"])
+    by = {f.name: f for f in fields}
+    assert by["importe"].dist == mj.NumberDist("uniform", 5.0, 50.0) and by["importe"].floor == 5.0
+    assert by["edad"].integer and by["edad"].floor == 18.0
+    assert {t.name: (t.kind, t.arg) for t in texts} == {
+        "tipo": ("enum", ["A", "B"]),
+        "ref": ("uuid", None),
+        "correo": ("email", None),
+        "alias": ("text", [3, 8]),
+    }
+    assert '"nota":"texto"' in text  # sin enum, formato ni longitud, queda el ejemplo
+    assert '"tipo":"${morfeo_txt_tipo}"' in text and '"importe":${morfeo_num_importe}' in text
+    # el modelo y el plan llevan los textos del endpoint
+    eps = bank_endpoints()
+    eps["endpoints"].append(endpoint("POST", "/api/cuenta", body=body))
+    prof = bank_profile()
+    prof["states"].insert(-1, "POST /api/cuenta")
+    prof["endpoints"]["POST /api/cuenta"] = dict(prof["endpoints"][INGRESO], method="POST", path="/api/cuenta")
+    prof["transition_matrix"]["START"]["POST /api/cuenta"] = 0.1
+    prof["transition_matrix"]["POST /api/cuenta"] = {"END": 1.0}
+    plan = mj.convert(prof, eps, mj.Options())
+    i = plan.model["estados"].index("POST /api/cuenta")
+    assert [t[0] for t in plan.model["textos"][f"s{i}"]] == ["morfeo_txt_tipo", "morfeo_txt_ref", "morfeo_txt_correo", "morfeo_txt_alias"]
+
+
+def test_withdrawal_uses_error_rate_and_saldo_scripts():
+    prof = bank_profile()
+    prof["endpoints"][RETIRADA]["error_rate"] = 0.25
+    plan = mj.convert(prof, bank_endpoints(), mj.Options())
+    r = plan.model["estados"].index(RETIRADA)
+    assert plan.model["numeros"][f"s{r}"][0][6] == pytest.approx(0.75)
+    # el saldo visto sale de las respuestas ("saldo" o "saldo_actual") y se borra al empezar la sesión
+    assert 'saldo(_actual)?' in mj.GROOVY_NEXT_STATE and "morfeo_saldo" in mj.GROOVY_NEXT_STATE
+    assert "vars.put('morfeo_saldo', '')" in mj.GROOVY_SESSION_START
+    assert "saldo * ((double) M.gastoMin" in mj.GROOVY_NUMBERS
+    # solo las retiradas se reparten sobre el saldo
+    assert all(f[6] == -1.0 for f in plan.model["numeros"][f"s{plan.model['estados'].index(INGRESO)}"])
+    assert mj.spend_probability(prof, RETIRADA, "/api/retirada", "GET", mj.Options()) == -1.0
+
+
+def test_unmatched_routes_are_replayed_unless_skipped():
+    profile = bank_profile(with_bot=True)
+    plan = convert(profile)
+    assert plan.dropped == [] and BOT in plan.states
+    assert any(BOT in w and "sin parámetros ni cuerpo" in w for w in plan.warnings)
+    s = samplers(parse(plan))
+    assert prop(s[BOT], "HTTPSampler.path") == "/wp-admin" and prop(s[BOT], "HTTPSampler.method") == "GET"
+    assert body_of(s[BOT]) is None
+    start = rows_from(plan.model["inicio"])
+    assert math.isclose(sum(start.values()), 1.0)
+    assert BOT not in convert(profile, replay_unmatched=False).states

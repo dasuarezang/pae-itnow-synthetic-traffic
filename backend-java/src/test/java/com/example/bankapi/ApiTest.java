@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Levanta la aplicación real en un puerto libre, contra un PostgreSQL en Docker, le
- * hace peticiones HTTP y comprueba las respuestas y el trafico.log resultante. Cada
+ * hace peticiones HTTP y comprueba las respuestas y el trafico.json resultante. Cada
  * test arranca un contexto nuevo (fichero de log limpio) y deja la tabla como en
  * db/reset.sql, porque los datos de la BD sobreviven al contexto.
  */
@@ -45,9 +46,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 class ApiTest extends PostgresCompartido {
 
-    // Formato que espera el log_analyzer de MORFEO (formato "pipe", 7 columnas)
+    // Formato que espera el log_analyzer de MORFEO (JSON Lines): un objeto por línea, con las
+    // siete claves en este orden.
+    private static final List<String> CLAVES_LOG =
+            List.of("ts_end", "method", "path", "status", "latency_ms", "client_id", "session_id");
     private static final Pattern LINEA_LOG = Pattern.compile(
-            "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z \\| [A-Z]+ \\| [^|]+ \\| \\d{3} \\| \\d+\\.\\d{3} \\| [^|]+ \\| [0-9a-f]{32}$");
+            "^\\{\"ts_end\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z\",\"method\":\"[A-Z]+\","
+                    + "\"path\":\"(?:[^\"\\\\]|\\\\.)+\",\"status\":\\d{3},\"latency_ms\":\\d+\\.\\d{3},"
+                    + "\"client_id\":\"(?:[^\"\\\\]|\\\\.)+\",\"session_id\":\"[0-9a-f]{32}\"\\}$");
+    private static final Pattern VALOR_JSON = Pattern.compile("(\"(?:[^\"\\\\]|\\\\.)*\"|[^,}]*)");
 
     @TempDir
     static Path tmp;
@@ -56,7 +63,7 @@ class ApiTest extends PostgresCompartido {
     static void ficheroLogPropio(DynamicPropertyRegistry registro) {
         // El proveedor se evalúa cada vez que se lee la propiedad: el test pregunta la
         // ruta al propio logger (getFichero()) en lugar de leerla otra vez
-        registro.add("trafico.log.path", () -> tmp.resolve("trafico-" + UUID.randomUUID() + ".log").toString());
+        registro.add("trafico.log.path", () -> tmp.resolve("trafico-" + UUID.randomUUID() + ".json").toString());
     }
 
     @LocalServerPort
@@ -105,7 +112,13 @@ class ApiTest extends PostgresCompartido {
     }
 
     private static String campo(String linea, int n) {
-        return linea.split(" \\| ")[n];
+        String clave = "\"" + CLAVES_LOG.get(n) + "\":";
+        int inicio = linea.indexOf(clave);
+        assertTrue(inicio >= 0, "falta la clave " + CLAVES_LOG.get(n) + " en " + linea);
+        Matcher m = VALOR_JSON.matcher(linea);
+        assertTrue(m.find(inicio + clave.length()), linea);
+        String valor = m.group(1);
+        return valor.startsWith("\"") ? valor.substring(1, valor.length() - 1) : valor;
     }
 
     @Test
@@ -172,7 +185,8 @@ class ApiTest extends PostgresCompartido {
         assertEquals("404", campo(lineas.get(3), 3));
         assertEquals("UNKNOWN", campo(lineas.get(3), 5));
         assertEquals("404", campo(lineas.get(4), 3));
-        assertTrue(lineas.get(4).contains("| x_y_2026-01-01T00:00:00.000000Z _ GET _ /falso _ 200 _ 1.000 _ z |"), lineas.get(4));
+        // El salto de línea del id va escapado: la línea sigue siendo un solo objeto JSON
+        assertTrue(lineas.get(4).contains("\"client_id\":\"x|y\\u000a2026-01-01T00:00:00.000000Z | GET | /falso | 200 | 1.000 | z\""), lineas.get(4));
     }
 
     @Test

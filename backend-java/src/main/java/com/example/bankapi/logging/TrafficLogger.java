@@ -16,10 +16,9 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.regex.Pattern;
 
 /**
- * Logger de tráfico ASÍNCRONO y THREAD-SAFE hacia el fichero físico "trafico.log".
+ * Logger de tráfico ASÍNCRONO y THREAD-SAFE hacia el fichero físico "trafico.json".
  *
  * Diseño (patrón productor-consumidor):
  *   - Cada petición HTTP actúa como PRODUCTOR: simplemente ofrece una línea de texto a
@@ -27,7 +26,7 @@ import java.util.regex.Pattern;
  *     que cientos/miles de hilos de petición de JMeter pueden invocarla concurrentemente
  *     sin apenas coste ni contención.
  *   - Un único hilo dedicado actúa como CONSUMIDOR: vacía la cola por lotes y escribe
- *     cada línea en trafico.log.
+ *     cada línea en trafico.json.
  *
  * Ventajas de este enfoque frente a que cada hilo HTTP escriba directamente al fichero:
  *   1. Se evita contención de I/O en disco bajo carga alta (un único escritor secuencial).
@@ -44,9 +43,13 @@ import java.util.regex.Pattern;
  *   - Si falla la escritura (disco lleno, volumen desmontado...), el hilo escritor no
  *     muere: avisa por consola, descarta el lote y vuelve a abrir el fichero.
  *
- * Formato de cada línea (contrato con el log_analyzer de MORFEO, formato "pipe"):
- *   TIMESTAMP_ISO8601 | METODO_HTTP | ENDPOINT | STATUS_CODE | TIEMPO_MS | ID_CLIENTE | ID_SESION
- * El timestamp es el FIN de la petición, en UTC con microsegundos.
+ * Formato (contrato con el log_analyzer de MORFEO, formato "jsonl"): una línea por
+ * petición, que es un objeto JSON con estas claves y en este orden:
+ *   {"ts_end":"2026-10-01T09:25:34.548091Z","method":"POST","path":"/api/retirada",
+ *    "status":400,"latency_ms":0.734,"client_id":"user_002","session_id":"4ce8..."}
+ * "ts_end" es el FIN de la petición, en UTC con microsegundos. client_id y session_id
+ * valen "UNKNOWN" si no hay. El fichero es JSON Lines: no es un único array, para poder
+ * añadir líneas sin reescribirlo.
  *
  * No depende de Spring: es un objeto normal que la aplicación declara como bean.
  */
@@ -59,10 +62,6 @@ public class TrafficLogger {
 
     private static final DateTimeFormatter FORMATO_TIMESTAMP =
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
-
-    // Separador de campos, saltos de línea y demás caracteres de control: si llegaran al
-    // fichero romperían el número de campos de la línea o la partirían en dos.
-    private static final Pattern CARACTERES_PROHIBIDOS = Pattern.compile("[|\\p{Cntrl}]");
 
     private final Path fichero;
     private final BlockingQueue<String> cola;
@@ -83,27 +82,41 @@ public class TrafficLogger {
     }
 
     /**
-     * Construye una línea con el formato del log de tráfico. Los campos de texto se
-     * sanean: el endpoint, el id de cliente y el de sesión vienen de la petición y
-     * podrían traer '|' o saltos de línea.
+     * Construye una línea JSON con el formato del log de tráfico. Los textos vienen de la
+     * petición (ruta, cliente, sesión) y se escapan para que sigan siendo JSON válido y
+     * ocupen una sola línea aunque traigan comillas, barras o saltos de línea.
      */
     public static String formatear(Instant fin, String metodo, String endpoint, int status,
                                    double tiempoMs, String idCliente, String idSesion) {
-        return String.format(Locale.ROOT, "%s | %s | %s | %d | %.3f | %s | %s",
+        return String.format(Locale.ROOT,
+                "{\"ts_end\":\"%s\",\"method\":%s,\"path\":%s,\"status\":%d,\"latency_ms\":%.3f,"
+                        + "\"client_id\":%s,\"session_id\":%s}",
                 FORMATO_TIMESTAMP.format(fin),
-                sanear(metodo),
-                sanear(endpoint),
+                textoJson(metodo),
+                textoJson(endpoint),
                 status,
                 tiempoMs,
-                sanear(idCliente),
-                sanear(idSesion));
+                textoJson(idCliente),
+                textoJson(idSesion));
     }
 
-    static String sanear(String valor) {
-        if (valor == null || valor.isBlank()) {
-            return "UNKNOWN";
+    /** Valor de texto como literal JSON (con comillas). Vacío o nulo es "UNKNOWN". */
+    static String textoJson(String valor) {
+        String texto = (valor == null || valor.isBlank()) ? "UNKNOWN" : valor.strip();
+        StringBuilder sb = new StringBuilder(texto.length() + 2).append('"');
+        for (int i = 0; i < texto.length(); i++) {
+            char c = texto.charAt(i);
+            if (c == '"') {
+                sb.append("\\\"");
+            } else if (c == '\\') {
+                sb.append("\\\\");
+            } else if (c < 0x20 || c == 0x7f || c == 0x2028 || c == 0x2029) {
+                sb.append(String.format("\\u%04x", (int) c));
+            } else {
+                sb.append(c);
+            }
         }
-        return CARACTERES_PROHIBIDOS.matcher(valor.strip()).replaceAll("_");
+        return sb.append('"').toString();
     }
 
     /**

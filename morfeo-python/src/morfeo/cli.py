@@ -7,7 +7,8 @@ Subcomandos:
 - ``train``: requests.csv a profile.json (y validación)
 - ``validate``: compara un profile.json con requests.csv
 - ``synth-logs``: genera logs sintéticos para pruebas y demos
-- ``generate``: encadena scan, analyze y train
+- ``jmeter``: profile.json y endpoints.json a un plan de JMeter (.jmx)
+- ``generate``: encadena scan, analyze y train, y escribe el plan de JMeter
 
 Cada subcomando delega en el ``cli.py`` de su paquete (docs/contracts.md,
 sección 6), así que ``morfeo scan …`` y ``python -m morfeo.jar_scanner …``
@@ -32,6 +33,7 @@ _SUBCOMMANDS: tuple[tuple[str, str, str, str, str], ...] = (
     ("train", "morfeo.traffic_model.cli", "add_arguments", "run", "entrena el modelo de tráfico"),
     ("validate", "morfeo.traffic_model.cli", "add_validate_arguments", "run_validate", "valida un profile.json"),
     ("synth-logs", "morfeo.log_analyzer.synthetic", "add_arguments", "run", "genera logs sintéticos"),
+    ("jmeter", "morfeo.jmeter_plan.cli", "add_arguments", "run", "genera el plan de JMeter (.jmx)"),
 )
 
 
@@ -53,8 +55,8 @@ def _unavailable(name: str, module: str) -> Callable[[argparse.Namespace], int]:
 def _add_generate(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     p = sub.add_parser(
         "generate",
-        help="encadena scan, analyze y train",
-        description="Ejecuta scan, analyze y train y deja los ficheros intermedios en --out-dir.",
+        help="encadena scan, analyze, train y jmeter",
+        description="Ejecuta scan, analyze, train y jmeter y deja los ficheros intermedios y plan.jmx en --out-dir.",
     )
     p.add_argument("--jar", required=True, type=Path, help="fichero .jar de la aplicación")
     p.add_argument("--logs", required=True, nargs="+", type=Path, help="ficheros o carpetas de logs")
@@ -66,6 +68,7 @@ def _add_generate(sub: argparse._SubParsersAction) -> None:  # type: ignore[type
     p.add_argument("--package", action="append", default=None, help="paquete Java a escanear (repetible)")
     p.add_argument("--holdout", type=float, default=0.0, help="fracción de sesiones reservada para validar")
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    p.add_argument("--no-jmx", action="store_true", help="no escribir plan.jmx (para ajustarlo después con morfeo jmeter)")
     p.set_defaults(_run=_run_generate)
 
 
@@ -111,6 +114,15 @@ def _generate(args: argparse.Namespace) -> int:
     report = validate(profile, test_df, seed=args.seed)
     write_json(out / "validation.json", report)
     print(format_report(report))
+
+    if not args.no_jmx:
+        from morfeo.jmeter_plan.cli import build_plan_file
+        from morfeo.jmeter_plan.plan import Options
+
+        try:
+            build_plan_file(out / "profile.json", out / "endpoints.json", out / "plan.jmx", Options(seed=args.seed), out / "requests.csv")
+        except (OSError, ValueError) as exc:
+            print(f"jmeter: no se ha escrito plan.jmx ({exc})", file=sys.stderr)
     return 0
 
 

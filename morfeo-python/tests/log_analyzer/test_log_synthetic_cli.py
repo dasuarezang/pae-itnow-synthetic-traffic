@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -39,8 +41,27 @@ def test_synthetic_matches_its_ground_truth(tmp_path: Path) -> None:
         assert start[endpoint] / total == pytest.approx(p, abs=0.03)
 
 
-def test_synthetic_pipe_has_session_column(tmp_path: Path) -> None:
+def test_synthetic_json_is_the_backend_format(tmp_path: Path) -> None:
+    """Por defecto, el mismo JSON Lines que trafico.json del backend (ts_end, siete claves)."""
     lines, truth = generate_synthetic_logs(days=1, sessions_per_day=200)
+    records = [json.loads(line) for line in lines]
+    keys = ["ts_end", "method", "path", "status", "latency_ms", "client_id", "session_id"]
+    assert all(list(r) == keys for r in records)
+    assert all(len(r["session_id"]) == 32 and int(r["session_id"], 16) >= 0 for r in records)
+    assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z", r["ts_end"]) for r in records)
+    assert truth["format"] == "json" and truth["timestamp_is"] == "end"
+    assert any(r["client_id"] == "UNKNOWN" for r in records)  # el ruido (bots) no tiene cliente
+    log = tmp_path / "trafico.json"
+    log.write_text("\n".join(lines) + "\n")
+    cfg = load_parser_config("auto")
+    result = analyze(read_logs([log], cfg), config=cfg)
+    assert result.summary["input"]["format"] == "jsonl" and result.summary["input"]["timestamp_is"] == "end"
+    assert result.summary["input"]["session_source"] == "session_id"
+    assert result.summary["totals"]["sessions"] == truth["sessions"] + truth["noise_requests"]
+
+
+def test_synthetic_pipe_has_session_column(tmp_path: Path) -> None:
+    lines, truth = generate_synthetic_logs(days=1, sessions_per_day=200, fmt="pipe")
     fields = [line.split(" | ") for line in lines]
     assert all(len(f) == 7 for f in fields)
     assert all(len(f[6]) == 32 and int(f[6], 16) >= 0 for f in fields)  # como la cookie MORFEO_SID

@@ -41,7 +41,7 @@ class BaseDeDatosCaidaTest {
 
     @DynamicPropertySource
     static void ficheroLogPropio(DynamicPropertyRegistry registro) {
-        registro.add("trafico.log.path", () -> tmp.resolve("trafico.log").toString());
+        registro.add("trafico.log.path", () -> tmp.resolve("trafico.json").toString());
     }
 
     @LocalServerPort
