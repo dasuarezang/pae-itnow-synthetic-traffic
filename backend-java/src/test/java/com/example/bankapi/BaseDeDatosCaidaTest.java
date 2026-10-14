@@ -79,8 +79,8 @@ class BaseDeDatosCaidaTest {
         logger.shutdown();
         List<String> lineas = Files.readAllLines(logger.getFichero(), StandardCharsets.UTF_8);
         assertEquals(3, lineas.size(), String.join("\n", lineas));
-        assertTrue(lineas.get(0).contains("| GET | /api/saldo/user_001 | 503 |"), lineas.get(0));
-        assertTrue(lineas.get(1).contains("| POST | /api/ingreso | 503 |"), lineas.get(1));
+        assertTrue(lineas.get(0).contains("\"method\":\"GET\",\"path\":\"/api/saldo/user_001\",\"status\":503,"), lineas.get(0));
+        assertTrue(lineas.get(1).contains("\"method\":\"POST\",\"path\":\"/api/ingreso\",\"status\":503,"), lineas.get(1));
     }
 
     @Test
