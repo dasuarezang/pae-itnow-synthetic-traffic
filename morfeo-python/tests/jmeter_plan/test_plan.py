@@ -889,10 +889,11 @@ def find_jmeter() -> str | None:
     for var in ("JMETER_BIN",):
         if os.environ.get(var) and Path(os.environ[var]).is_file():
             return os.environ[var]
+    launcher = "jmeter.bat" if os.name == "nt" else "jmeter"  # en Windows `bin/jmeter` es un script de shell
     candidates = []
     if os.environ.get("JMETER_HOME"):
-        candidates.append(Path(os.environ["JMETER_HOME"]) / "bin" / "jmeter")
-    candidates.append(HERE.parent / "tools" / "apache-jmeter-5.6.3" / "bin" / "jmeter")
+        candidates.append(Path(os.environ["JMETER_HOME"]) / "bin" / launcher)
+    candidates.append(HERE.parent / "tools" / "apache-jmeter-5.6.3" / "bin" / launcher)
     for c in candidates:
         if c.is_file():
             return str(c)
