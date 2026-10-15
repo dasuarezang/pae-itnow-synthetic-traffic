@@ -20,7 +20,12 @@ sus usuarios.
 | [`backend-java`](backend-java/README.md) | La aplicación de referencia: una API bancaria con PostgreSQL que escribe `trafico.json` | Java 21, Spring Boot 3, PostgreSQL 16 |
 | [`simulador-usuarios`](simulador-usuarios/README.md) | Genera tráfico HTTP real contra la API, imitando a usuarios | Java 21 |
 | [`morfeo-python`](morfeo-python/README.md) | Bloque de procesamiento: escanea el jar, analiza los logs, entrena el modelo de tráfico y genera el plan de JMeter (`.jmx`) | Python |
+| [`morfeo-lab`](morfeo-lab/README.md) | El lab: despliega **una instancia** de la API en Kubernetes (kind sobre Docker), ejecuta los `.jmx` con JMeter y mide con Prometheus y Grafana | Python |
 | `orquestador-python`, `infraestructura` | Orquestación y despliegue (Docker) | (pendiente) |
+
+> **Demo (10 minutos) en el lab con Docker, Kubernetes y Grafana:** seguid
+> [morfeo-lab/TUTORIAL.md](morfeo-lab/TUTORIAL.md). Solo hay una instancia
+> del servidor (bank-api), que recibe todas las peticiones de JMeter.
 
 Este README describe la **parte Java**. El detalle de cada módulo está en su
 propio README.
@@ -506,7 +511,8 @@ API (105 peticiones, 0 errores, 0 respuestas 5xx, sesiones separadas).
    dio 401. Hay que buscar una imagen que se descargue, y entonces probar el
    sidecar `log-shipper` y `scripts/fetch-aggregated-log.sh`. Mientras tanto
    funciona con `docker compose up -d --build postgres app`, sin la
-   recolección multi-réplica.
+   recolección multi-réplica. **Para la demo no hace falta:** el servidor es
+   una sola instancia y el lab (`morfeo-lab`) recoge su log directamente.
 2. **Test obsoleto en Python.** `tests/log_analyzer/test_log_parsers.py:209`
    busca `backend-java/morfeo-parser.json`, que el equipo Java borró; sale
    `skipped`. Hay que borrar el test o apuntarlo a otro fichero.
@@ -540,8 +546,11 @@ API (105 peticiones, 0 errores, 0 respuestas 5xx, sesiones separadas).
 4. **Carga y saturación.** No se probó el modo `--mode steps` ni muchos hilos.
    Esperad `503` cuando se agote el pool de la base de datos (`DB_POOL_SIZE`,
    `DB_TIMEOUT_MS`): es el síntoma previsto, no un fallo del plan.
-5. **Kubernetes y varias réplicas.** No hay clúster ni módulo `infraestructura`
-   en el repositorio, así que nada de esto se ha probado.
+5. **Kubernetes.** Probado el 2026-10-15 con `morfeo-lab` (kind sobre Docker
+   Desktop): el plan de 10 minutos de la demo pasa con 0 errores de servidor
+   contra **una sola instancia** de bank-api. Cómo repetirlo:
+   [morfeo-lab/TUTORIAL.md](morfeo-lab/TUTORIAL.md). Varias réplicas no se
+   usan ni hacen falta: solo se necesita un servidor atacado por JMeter.
 6. **Que hace lo que queréis.** Los criterios de aceptación del PAE y de ITnow
    no están en el repositorio; contrastad el resultado con ellos.
 7. **Pasos del repositorio que necesitan una persona** (`las normas del proyecto`): el cambio

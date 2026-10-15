@@ -1,5 +1,8 @@
 # MORFEO lab
 
+> **PAE demo (in Spanish):** how to run the 10-minute demo plan against a single bank-api instance and see it
+> in Grafana, step by step from a clean Windows machine: [TUTORIAL.md](TUTORIAL.md).
+
 The MORFEO lab runs the load tests that the MORFEO AI engine designs, against a Java application deployed on
 Kubernetes, and tells you **how much the application can take and where it gives in first**.
 
