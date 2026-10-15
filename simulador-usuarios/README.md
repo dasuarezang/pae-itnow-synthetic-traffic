@@ -1,7 +1,7 @@
 # simulador-usuarios
 
 Genera tráfico HTTP **real** contra `bank-api-stress`, imitando a usuarios. El
-resultado es el `trafico.log` que escribe la propia API, listo para el
+resultado es el `trafico.json` que escribe la propia API, listo para el
 `log_analyzer` de MORFEO. Sustituye a los logs sintéticos (`morfeo synth-logs`)
 cuando se quiere probar el pipeline con peticiones que de verdad han pasado por
 la aplicación.
@@ -71,7 +71,7 @@ java -jar target/simulador-usuarios.jar --duracion 3m --sesiones-hora 3000 --cur
 
 ```bash
 cd morfeo-python
-morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs ../backend-java/trafico.log \
+morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs ../backend-java/trafico.json \
     --out-dir build --tz Europe/Madrid
 ```
 

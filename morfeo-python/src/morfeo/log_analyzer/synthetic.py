@@ -41,7 +41,7 @@ from morfeo.log_analyzer.normalize import ANY_METHOD, _VAR_RE
 from morfeo.log_analyzer.sessions import to_ns
 
 SCENARIOS: tuple[str, ...] = ("bank", "endpoints")
-LOG_FORMATS: tuple[str, ...] = ("pipe", "jsonl")
+LOG_FORMATS: tuple[str, ...] = ("json", "pipe", "jsonl")
 
 SALDO = "GET /api/saldo/{id}"
 INGRESO = "POST /api/ingreso"
@@ -290,7 +290,7 @@ def generate_synthetic_logs(
     days: int = 2,
     sessions_per_day: int = 400,
     clients: int = 150,
-    fmt: str = "pipe",
+    fmt: str = "json",
     timezone: str = "Europe/Madrid",
     start_date: str = "2026-09-21",
     seed: int = DEFAULT_SEED,
@@ -387,10 +387,11 @@ def generate_synthetic_logs(
         "client": np.concatenate([client, np.full(n_noise, UNKNOWN_CLIENT, dtype=object)]),
         "message": np.concatenate([message, np.full(n_noise, "Not found", dtype=object)]),
     }
-    if fmt == "pipe":
-        # Timestamp de fin, como Instant.now() en el backend: la mitad de las
-        # líneas con resolución de 100 ns (9 decimales) y la otra con 6.
-        nine = rng.random(all_start.size) < 0.5
+    if fmt in ("json", "pipe"):
+        # Timestamp de fin, como Instant.now() en el backend. El pipe antiguo
+        # mezclaba resolución de 100 ns (9 decimales) y de 6; el JSON actual
+        # escribe siempre 6.
+        nine = rng.random(all_start.size) < (0.5 if fmt == "pipe" else 0.0)
         end = all_start + all_lat_ns
         end = np.where(nine, (end // 100) * 100, (end // 1000) * 1000)
         ts_value = end
@@ -401,7 +402,21 @@ def generate_synthetic_logs(
     order = np.lexsort((rows["seq"], rows["session"], ts_value))
 
     lines: list[str] = []
-    if fmt == "pipe":
+    if fmt == "json":
+        # Igual que trafico.json del backend: JSON Lines con ts_end y las siete claves.
+        sid = _session_ids(seed, int(rows["session"].max()) + 1 if rows["session"].size else 0)
+        for i in order.tolist():
+            record = {
+                "ts_end": str(ts_text[i]),
+                "method": str(rows["method"][i]),
+                "path": str(rows["path"][i]),
+                "status": int(rows["status"][i]),
+                "latency_ms": round(float(all_lat_ms[i]), 3),
+                "client_id": str(rows["client"][i]),
+                "session_id": sid[int(rows["session"][i])],
+            }
+            lines.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+    elif fmt == "pipe":
         sid = _session_ids(seed, int(rows["session"].max()) + 1 if rows["session"].size else 0)
         for i in order.tolist():
             lines.append(
@@ -428,7 +443,7 @@ def generate_synthetic_logs(
         "scenario": scenario,
         "seed": seed,
         "format": fmt,
-        "timestamp_is": "end" if fmt == "pipe" else "start",
+        "timestamp_is": "end" if fmt in ("json", "pipe") else "start",
         "timezone": timezone,
         "start_date": start_date,
         "days": days,
@@ -483,7 +498,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--days", type=int, default=2, help="días de tráfico (2)")
     parser.add_argument("--sessions-per-day", type=int, default=400, help="sesiones por día (400)")
     parser.add_argument("--clients", type=int, default=150, help="clientes existentes (150)")
-    parser.add_argument("--format", dest="fmt", choices=LOG_FORMATS, default="pipe", help="formato del log (pipe)")
+    parser.add_argument("--format", dest="fmt", choices=LOG_FORMATS, default="json", help="formato del log: json (trafico.json del backend), pipe (el antiguo) o jsonl (genérico) (json)")
     parser.add_argument("--tz", default="Europe/Madrid", help="zona horaria de la curva diaria (Europe/Madrid)")
     parser.add_argument("--start-date", default="2026-09-21", help="primer día, AAAA-MM-DD (2026-09-21)")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"semilla ({DEFAULT_SEED})")

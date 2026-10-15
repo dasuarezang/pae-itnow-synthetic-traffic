@@ -1,9 +1,9 @@
 # Traspaso al bloque JMeter
 
-El plan `.jmx` lo construye otro equipo. Este bloque entrega `endpoints.json` y
-`profile.json` (formato completo en `contracts.md`). Esta nota resume qué campo
-sirve para cada parte del plan. Son sugerencias: la implementación la decide el
-bloque JMeter.
+El plan `.jmx` lo genera `morfeo jmeter` (ver `jmeter.md`) a partir de
+`endpoints.json`, `profile.json` y `requests.csv` (formato completo en
+`contracts.md`). Esta nota resume qué campo sirve para cada parte del plan, y
+sirve también a quien quiera construir el plan por otra vía.
 
 | Parte del plan | Campo de entrada | Notas |
 |---|---|---|
@@ -19,7 +19,7 @@ bloque JMeter.
 **Sesiones y cookies.** El backend identifica la sesión con la cookie
 `MORFEO_SID` y da una nueva a cada petición que no la trae. El plan necesita un
 *HTTP Cookie Manager*; sin él, cada petición es una sesión distinta en
-`trafico.log` y la validación del tráfico generado no tiene sentido.
+`trafico.json` y la validación del tráfico generado no tiene sentido.
 
 Un endpoint con `method: "ANY"` en `endpoints.json` (un `@RequestMapping`
 sin método en Spring) aparece en `profile.json` con el método real de los logs:

@@ -210,3 +210,20 @@ def test_explicit_pipe_columns_are_strict(tmp_path: Path) -> None:
 def test_backend_parser_config_still_works() -> None:
     df, cfg = load("trafico_7col.log", config=BACKEND_PARSER)
     assert analyze(df, config=cfg).summary["input"]["session_source"] == "session_id"
+
+
+def test_backend_json_lines_need_no_config() -> None:
+    """trafico.json del backend: JSON Lines con ts_end (fin de la petición)."""
+    df, cfg = load("trafico_backend.json")
+    result = analyze(df, config=cfg)
+    assert result.summary["input"]["format"] == "jsonl"
+    assert result.summary["input"]["timestamp_is"] == "end"
+    assert result.summary["input"]["session_source"] == "session_id"
+    req = result.requests
+    s = req[req["session_id"] == "4ce89f0ec4024fdb9d390429d50db6a6"].sort_values("seq")
+    assert s["latency_ms"].tolist() == pytest.approx([1.25, 0.734])
+    # mismo resultado que el pipe equivalente: inicio de la retirada menos fin de la consulta
+    assert s["think_time_ms"].iloc[1] == pytest.approx(4427.357, abs=1e-3)
+    odd = req[req["session_id"] == "0f1e2d3c4b5a69788796a5b4c3d2e1f0"]
+    assert odd["raw_path"].iloc[0] == 'a"b|c'.join(["/api/saldo/", ""])
+    assert odd["client_id"].iloc[0] == ""  # UNKNOWN significa sin cliente

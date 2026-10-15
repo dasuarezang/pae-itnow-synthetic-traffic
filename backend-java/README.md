@@ -2,7 +2,7 @@
 
 API REST bancaria en **Spring Boot 3 (Java 21)** con **PostgreSQL**, pensada como
 diana de pruebas de estrés con JMeter y como aplicación de referencia de MORFEO:
-cada petición deja una línea en `trafico.log`, que es la entrada del
+cada petición deja una línea en `trafico.json`, que es la entrada del
 `log_analyzer`.
 
 Los datos están en PostgreSQL, no en memoria, para que varias réplicas de la app
@@ -23,7 +23,7 @@ docker compose up -d --build
 
 Levanta PostgreSQL (`banco`/`banco`/`banco`, datos en el volumen `pgdata`) y la
 app en `http://localhost:7070`. La app espera a que PostgreSQL esté sano. El log
-de tráfico queda en `backend-java/logs/trafico.log`.
+de tráfico queda en `backend-java/logs/trafico.json`.
 
 ```bash
 docker compose logs -f app    # consola de la app
@@ -87,7 +87,7 @@ Variables de entorno, todas opcionales (definidas en `application.properties`):
 | Variable              | Por defecto   | Uso |
 |-----------------------|---------------|-----|
 | `PORT`                | `7070`        | puerto HTTP |
-| `TRAFFIC_LOG`         | `trafico.log` | ruta del log de tráfico (relativa al directorio de trabajo) |
+| `TRAFFIC_LOG`         | `trafico.json` | ruta del log de tráfico (relativa al directorio de trabajo) |
 | `SESSION_TIMEOUT_MIN` | `30`          | minutos de inactividad tras los que caduca la sesión |
 | `MAX_THREADS`         | `200`         | **cola web:** hilos de Tomcat, peticiones atendidas a la vez |
 | `ACCEPT_COUNT`        | `100`         | **cola web:** conexiones que esperan cuando todos los hilos están ocupados |
@@ -124,7 +124,7 @@ latencia sube y, si la espera supera `DB_TIMEOUT_MS`, la petición responde 503.
 | `/actuator/health/liveness` | liveness de Kubernetes: si falla, se reinicia el pod | **no**: reiniciar no arregla una BD caída |
 | `/actuator/health/readiness` | readiness de Kubernetes: si falla, el pod sale del balanceo | sí |
 
-Ni `/actuator/*` ni las métricas se escriben en `trafico.log`, y el `jar_scanner`
+Ni `/actuator/*` ni las métricas se escriben en `trafico.json`, y el `jar_scanner`
 de MORFEO no las cuenta como endpoints.
 
 ## Endpoints
@@ -191,14 +191,14 @@ Reglas que no se deben romper sin avisar al `log_analyzer`:
 MORFEO lo lee directamente (formato `pipe`, que acepta 6 y 7 columnas):
 
 ```bash
-morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.log --out-dir build
+morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.json --out-dir build
 ```
 
 Para generar tráfico real contra la API, ver [`simulador-usuarios`](../simulador-usuarios/README.md).
 
 ### Varias réplicas en Kubernetes: juntar los logs
 
-Cada réplica escribe su propio `trafico.log` **en su disco local**: con varios
+Cada réplica escribe su propio `trafico.json` **en su disco local**: con varios
 pods no hay un solo fichero, hay uno por pod. El formato de línea no cambia,
 solo hace falta juntarlos antes de que `log_analyzer` (o lo que decida los
 parámetros de la prueba) los lea.

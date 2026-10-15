@@ -9,10 +9,11 @@ y sus logs de uso, y entrega:
 - `profile.json`: cómo usan la aplicación los usuarios. Incluye en qué orden
   llaman a los endpoints, cuánto esperan entre peticiones, cómo cambia la
   carga a lo largo del día y cuántos usuarios hay a la vez.
-
-El plan de JMeter (`.jmx`) lo construye otro bloque del proyecto a partir de
-estos dos ficheros. La nota [docs/jmeter-handoff.md](docs/jmeter-handoff.md)
-explica qué campo sirve para cada parte del plan.
+- `plan.jmx`: el plan de JMeter que reproduce ese comportamiento contra la
+  API (`morfeo jmeter`, que `morfeo generate` ejecuta al final). Cómo se usa
+  y qué hace: [docs/jmeter.md](docs/jmeter.md). La nota
+  [docs/jmeter-handoff.md](docs/jmeter-handoff.md) explica de qué campo sale
+  cada parte del plan.
 
 Proyecto PAE de la UPC ETSETB, propuesto por ITnow.
 
@@ -48,6 +49,7 @@ morfeo --help
     train       entrena el modelo de tráfico
     validate    valida un profile.json
     synth-logs  genera logs sintéticos
+    jmeter      genera el plan de JMeter (.jmx)
     generate    encadena scan, analyze y train
 ```
 
@@ -60,7 +62,7 @@ Con el jar del backend del equipo y una semana de logs sintéticos (todavía no
 hay logs reales suficientes; ver [synth-logs](#synth-logs-logs-de-prueba)):
 
 ```bash
-morfeo synth-logs --days 7 -o logs/trafico.log
+morfeo synth-logs --days 7 -o logs/trafico.json
 morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs logs --out-dir build --tz Europe/Madrid --holdout 0.3
 ls build
 ```
@@ -211,14 +213,29 @@ morfeo validate profile.json otros/requests.csv -o validation.json
 
 Sirve para comprobar un modelo con otros logs, por ejemplo de otra semana.
 
+### jmeter: plan de JMeter
+
+```bash
+morfeo jmeter build/profile.json build/endpoints.json --requests build/requests.csv -o plan.jmx
+```
+
+Genera el plan `.jmx` que reproduce el tráfico aprendido: usuarios de los logs
+con su frecuencia, orden de peticiones por la cadena de Markov, esperas del
+perfil, importes según el esquema y el saldo visto, y la carga por hora o en
+escalones. `morfeo generate` lo ejecuta al final (`--no-jmx` lo omite). Todas
+las opciones y el detalle están en [docs/jmeter.md](docs/jmeter.md).
+
 ### synth-logs: logs de prueba
 
 ```bash
-morfeo synth-logs --days 7 --sessions-per-day 400 --format pipe -o logs/trafico.log --ground-truth logs/verdad.json
+morfeo synth-logs --days 7 --sessions-per-day 400 -o logs/trafico.json --ground-truth logs/verdad.json
 ```
 
-Genera logs con el mismo formato que `trafico.log`, con sus 7 columnas (cada sesión lleva un id de 32 caracteres hexadecimales, como la cookie del servidor), o en JSON lines con
-`--format jsonl`. El escenario `bank` imita la aplicación del equipo: picos
+Genera logs con el mismo formato que el `trafico.json` del backend (JSON Lines con `ts_end`,
+`method`, `path`, `status`, `latency_ms`, `client_id` y `session_id`; cada sesión lleva un id
+de 32 caracteres hexadecimales, como la cookie del servidor). Con `--format pipe` sale el formato
+antiguo del backend y con `--format jsonl` un JSON Lines genérico. Como no habrá logs reales,
+esta es la entrada de todo el flujo. El escenario `bank` imita la aplicación del equipo: picos
 por la mañana y por la tarde, errores 400 por fondos insuficientes y 404 de
 bots. `--ground-truth` guarda los parámetros usados, para comprobar que el
 modelo los recupera. `--scenario endpoints --endpoints endpoints.json` genera
@@ -231,12 +248,13 @@ tráfico para cualquier otra aplicación escaneada. La semilla por defecto es
 
 | Formato | Ejemplo de línea | El timestamp es |
 |---|---|---|
+| `json` (backend) | `{"ts_end":"2026-10-01T09:25:34.548091Z","method":"POST","path":"/api/retirada","status":400,"latency_ms":0.734,"client_id":"user_002","session_id":"4ce89f0ec4024fdb9d390429d50db6a6"}` | el fin (clave `ts_end`; se detecta sola) |
 | `jsonl` | `{"timestamp": "2026-09-28T10:00:00Z", "session_id": "s1", "method": "GET", "path": "/api/saldo/user_001", "status": 200, "latency_ms": 20, "message": "ok"}` | el inicio |
 | `pipe` | `2026-10-01T09:25:34.548091Z \| POST \| /api/retirada \| 400 \| 0.734 \| user_002 \| 4ce89f0ec4024fdb9d390429d50db6a6` | el fin (así lo escribe el backend) |
 | `clf` | `10.0.0.1 - - [28/Sep/2026:12:00:00 +0200] "GET /a HTTP/1.1" 200 512 "-" "curl" 0.015` | el inicio |
 | `regex` | cualquiera, con una expresión regular | configurable |
 
-El formato `pipe` es el `trafico.log` del backend: `TIMESTAMP | METODO | RUTA | STATUS | MS | ID_CLIENTE | ID_SESION`. La 7.ª columna es el id de la cookie `MORFEO_SID` del servidor, y con ella las sesiones salen del log (`"session_source": "session_id"` en `analysis.json`). También se aceptan las líneas de 6 columnas de los logs antiguos, sin sesión: entonces se agrupa por cliente con el corte de 30 minutos. Las dos variantes se leen sin `--config`, incluso mezcladas en la misma carpeta.
+El formato `pipe` es el `trafico.log` anterior del backend (el actual es JSON, ver `docs/contracts.md`): `TIMESTAMP | METODO | RUTA | STATUS | MS | ID_CLIENTE | ID_SESION`. La 7.ª columna es el id de la cookie `MORFEO_SID` del servidor, y con ella las sesiones salen del log (`"session_source": "session_id"` en `analysis.json`). También se aceptan las líneas de 6 columnas de los logs antiguos, sin sesión: entonces se agrupa por cliente con el corte de 30 minutos. Las dos variantes se leen sin `--config`, incluso mezcladas en la misma carpeta.
 
 `jsonl` acepta también `client_id`. `clf` es el formato de Apache y Nginx; el
 último campo, opcional, es el tiempo de respuesta en segundos.
@@ -456,5 +474,8 @@ morfeo-python/
       ks.py               test de Kolmogorov-Smirnov
       model.py            entrenamiento y modelo base
       validate.py         validación e informe
+    jmeter_plan/
+      plan.py             perfil y endpoints a plan .jmx (Groovy, carga, usuarios)
+      cli.py              morfeo jmeter
   tests/                  un directorio por módulo y fixtures (Java y logs)
 ```
