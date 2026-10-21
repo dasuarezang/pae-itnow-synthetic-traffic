@@ -2,7 +2,10 @@
 
 Conventions:
   * one colour per meaning: successful = green, 4xx = blue, 5xx = red, no response = purple, failed assertion =
-    orange; p50, p95 and p99 = blue, yellow and orange;
+    orange;
+  * a short dashboard for now: load, mean response time, errors, endpoints, the CPU and memory of the
+    application and the load generators (collapsed). Percentiles, JVM, pools and database panels were left out
+    on purpose; the run report still has the percentiles and every criterion;
   * limits and objectives are red dashed lines; the requested load is a dashed line in the colour of what it requests;
   * the 'now' figures are instant queries that only return a value while a scenario runs; the 'time range' figures
     summarise whatever the time picker selects (a live window or a past run);
@@ -21,18 +24,13 @@ DS = {"type": "prometheus", "uid": "morfeo-prom"}
 S = 'run=~"$run",scenario=~"$scenario"'                  # selected runs and scenarios
 E = f'{S},stage="main",endpoint=~"$endpoint"'          # ... of the load stage, and endpoints
 FAIL = 'result=~"server_5xx|network|assertion"'
-JVM = 'target!=""'                                       # JVM metrics of the application pods (JMX agent)
 CAD = "1m"                  # cAdvisor samples every 10-15 s: rate window for container metrics
 NOW = "30s"                 # window of the "now" figures
 RANGE = "$__range"
 RUNNING = f"max(morfeo_generator_state{{{S}}}) == 1"
 ALERTS = 'ALERTS{alertstate="firing",alertname=~"Morfeo.*"}'
 
-# the buckets of the histogram the generators publish (images/generator/jtl_exporter.py)
-BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
-
 C_OK, C_4XX, C_5XX, C_NET, C_ASSERT = "green", "blue", "red", "purple", "orange"
-C_P50, C_P95, C_P99 = "blue", "yellow", "orange"
 C_LIMIT = "red"
 C_USED, C_MEM = "blue", "purple"
 
@@ -42,9 +40,10 @@ def rate_req(sel=E, extra="", window="$__rate_interval"):
     return f"sum(rate(morfeo_requests_total{{{sel}{extra}}}[{window}]))"
 
 
-def q_hist(q, sel=E, by="", window="$__rate_interval", fn="rate"):
-    return (f"histogram_quantile({q}, sum by (le{',' + by if by else ''}) "
-            f"({fn}(morfeo_response_time_seconds_bucket{{{sel}}}[{window}])))")
+def mean_time(by="", window="$__rate_interval"):
+    grp = f" by ({by})" if by else ""
+    return (f"sum{grp} (rate(morfeo_response_time_seconds_sum{{{E}}}[{window}])) / "
+            f"clamp_min(sum{grp} (rate(morfeo_response_time_seconds_count{{{E}}}[{window}])), 1e-9)")
 
 
 def ratio(num_sel, den_sel=E, window="$__rate_interval", fn="rate", by=""):
@@ -56,28 +55,6 @@ def ratio(num_sel, den_sel=E, window="$__rate_interval", fn="rate", by=""):
 def running(expr):
     """Only while a selected scenario is running: otherwise no value."""
     return f"({expr}) and on() ({RUNNING})"
-
-
-def slo(q):
-    return f'max(morfeo_slo_latency_seconds{{{S},quantile="{q}"}})'
-
-
-def bucket_share(lo, hi):
-    """Share of the requests in the time range whose response time is in (lo, hi]."""
-    def inc(le):
-        return f'sum(increase(morfeo_response_time_seconds_bucket{{{E},le="{le}"}}[{RANGE}]))'
-    total = inc("+Inf")
-    upper = inc(_le(hi)) if hi is not None else total
-    part = f"{upper} - {inc(_le(lo))}" if lo is not None else upper
-    return f"({part}) / clamp_min({total}, 1) > 0"
-
-
-def _le(v: float) -> str:
-    return f"{v:g}"
-
-
-def _dur(v: float) -> str:
-    return f"{v * 1000:g} ms" if v < 1 else f"{v:g} s"
 
 
 # ------------------------------------------------------------------ panel builders
@@ -233,79 +210,33 @@ def timeline(w=24):
     }
 
 
-def distribution(w):
-    """Share of requests per response-time bucket in the time range; empty buckets are not shown."""
-    edges = (None, *BUCKETS, None)
-    targets = []
-    for i in range(len(edges) - 1):
-        lo, hi = edges[i], edges[i + 1]
-        name = (f"≤ {_dur(hi)}" if lo is None else f"> {_dur(lo)}" if hi is None
-                else f"{_dur(lo)} – {_dur(hi)}")
-        targets.append(target(bucket_share(lo, hi), name, chr(ord("A") + i), instant=True))
-    return {
-        "_w": w, "type": "bargauge", "title": "Response time distribution", "datasource": DS,
-        "targets": targets,
-        "fieldConfig": {"defaults": {"unit": "percentunit", "decimals": 1, "min": 0,
-                                     "color": {"mode": "fixed", "fixedColor": C_USED},
-                                     "thresholds": {"mode": "absolute", "steps": thresholds(C_USED)},
-                                     "noValue": "–"},
-                        "overrides": []},
-        "options": {"orientation": "horizontal", "displayMode": "basic", "valueMode": "text",
-                    "namePlacement": "left", "showUnfilled": True, "sizing": "manual", "minVizHeight": 14,
-                    "maxVizHeight": 22, "minVizWidth": 8, "legend": {"showLegend": False},
-                    "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}},
-    }
-
-
 # ------------------------------------------------------------------ the dashboard
 def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: float, generator_memory: int) -> dict:
     APP = f'namespace="{ns_app}",container="app"'
-    PG = f'namespace="{ns_app}",container="postgres"'
     GEN = f'namespace="{ns_generators}",container="generator"'
-    PGX = f'namespace="{ns_app}",datname!~"template.*|postgres"'   # postgres-exporter: application databases only
     L = Layout()
     err_steps = thresholds("green", (0.01, "orange"), (0.05, "red"))
     text_err_steps = thresholds("text", (0.01, "orange"), (0.05, "red"))
-    slo_steps = thresholds("green", (0.8, "orange"), (1, "red"))
 
     # ============ Overview
     L.row("Overview")
     L.line([timeline()], h=6)
     L.line([
-        stat("Users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", decimals=0, color="blue"),
-        stat("Requests/s now", running(rate_req(window=NOW)), "reqps", decimals=1, color=C_OK),
-        stat("p95 now", running(q_hist(0.95, window=NOW)), "s", decimals=None, color=C_P95),
-        stat("p99 now", running(q_hist(0.99, window=NOW)), "s", color=C_P99),
-        stat("Server errors now", running(ratio(f"{E},{FAIL}", window=NOW)), "percentunit", decimals=2,
+        stat("Users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", w=6, decimals=0, color="blue"),
+        stat("Requests/s now", running(rate_req(window=NOW)), "reqps", w=6, decimals=1, color=C_OK),
+        stat("Mean response time now", running(mean_time(window=NOW)), "s", w=6, color="blue"),
+        stat("Server errors now", running(ratio(f"{E},{FAIL}", window=NOW)), "percentunit", w=6, decimals=2,
              steps=err_steps),
-        stat("p95 against SLO now", running(f"({q_hist(0.95, window=NOW)}) / on() {slo('0.95')}"),
-             "percentunit", decimals=0, steps=slo_steps),
     ], h=4)
     L.line([
         stat("Requests in time range", f"sum(increase(morfeo_requests_total{{{E}}}[{RANGE}]))", "short",
-             decimals=0, no_value="0"),
+             w=6, decimals=0, no_value="0"),
         stat("Mean requests/s in time range",
-             f"sum(increase(morfeo_requests_total{{{E}}}[{RANGE}])) / $__range_s", "reqps", decimals=1),
-        stat("p95 in time range", q_hist(0.95, window=RANGE, fn="increase"), "s"),
-        stat("p99 in time range", q_hist(0.99, window=RANGE, fn="increase"), "s"),
+             f"sum(increase(morfeo_requests_total{{{E}}}[{RANGE}])) / $__range_s", "reqps", w=6, decimals=1),
         stat("Server errors in time range", ratio(f"{E},{FAIL}", window=RANGE, fn="increase"), "percentunit",
-             decimals=2, steps=text_err_steps),
+             w=6, decimals=2, steps=text_err_steps),
         stat("4xx in time range", ratio(f'{E},result="client_4xx"', window=RANGE, fn="increase"),
-             "percentunit", decimals=2),
-    ], h=3)
-    L.line([
-        stat("App replicas", f"count(count by (pod) (jvm_threads_current{{{JVM}}}))", "short", decimals=0),
-        stat("App CPU now", f"sum(rate(container_cpu_usage_seconds_total{{{APP}}}[{CAD}]))", "short",
-             decimals=2),
-        stat("App heap used now", f'sum(jvm_memory_used_bytes{{{JVM},area="heap"}}) / '
-                                  f'sum(jvm_memory_max_bytes{{{JVM},area="heap"}})',
-             "percentunit", decimals=0, steps=thresholds("text", (0.8, "orange"), (0.9, "red"))),
-        stat("Generators running", f"count(morfeo_generator_state{{{S}}} == 1) or vector(0)", "short", decimals=0),
-        stat("OOM kills in time range",
-             f"sum(increase(container_oom_events_total{{{APP}}}[{RANGE}])) or vector(0)", "short", decimals=0,
-             steps=thresholds("text", (1, "red"))),
-        stat("Alerts firing", f"count({ALERTS}) or vector(0)", "short", decimals=0,
-             steps=thresholds("text", (1, "red"))),
+             "percentunit", w=6, decimals=2),
     ], h=3)
 
     # ============ Load
@@ -338,32 +269,12 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
     # ============ Latency
     L.row("Latency")
     L.line([
-        ts("Latency percentiles",
-           [target(q_hist(0.5), "p50", "A"), target(q_hist(0.95), "p95", "B"), target(q_hist(0.99), "p99", "C")],
-           "s", legend_calcs=["mean", "max"],
-           overrides=[colored("p50", C_P50), colored("p95", C_P95), colored("p99", C_P99)]),
-        ts("Latency against SLO",
-           [target(f"({q_hist(0.95)}) / on() {slo('0.95')}", "p95", "A"),
-            target(f"({q_hist(0.99)}) / on() {slo('0.99')}", "p99", "B")],
-           "percentunit", decimals=0, legend_calcs=["mean", "max"], soft_max=1.2, threshold_line=1,
-           no_value="No latency SLO", fill=0,
-           overrides=[colored("p95", C_P95), colored("p99", C_P99)]),
-    ], h=9)
-    count = f"sum(rate(morfeo_response_time_seconds_count{{{E}}}[$__rate_interval]))"
-    L.line([
-        distribution(w=8),
-        ts("p95 by endpoint", [target(q_hist(0.95, by="endpoint"), "{{endpoint}}", "A")], "s", w=8,
-           legend_calcs=["mean", "max"], fill=0),
-        ts("Mean response time breakdown",
-           [target(f"sum(rate(morfeo_response_time_seconds_sum{{{E}}}[$__rate_interval])) / {count}",
-                   "total", "A"),
-            target(f"sum(rate(morfeo_first_byte_seconds_sum{{{E}}}[$__rate_interval])) / {count}",
-                   "until first byte", "B"),
-            target(f"sum(rate(morfeo_connect_time_seconds_sum{{{E}}}[$__rate_interval])) / {count}",
-                   "connecting", "C")],
-           "s", w=8, legend_calcs=["mean", "max"], fill=0,
-           overrides=[colored("total", "blue"), colored("until first byte", "purple"),
-                      colored("connecting", "orange")]),
+        ts("Mean response time",
+           [target(mean_time(), "all requests", "A")],
+           "s", w=12, legend_calcs=["mean", "max"], overrides=[colored("all requests", "blue")]),
+        ts("Mean response time by endpoint",
+           [target(mean_time(by="endpoint"), "{{endpoint}}", "A")],
+           "s", w=12, legend_calcs=["mean", "max"], fill=0),
     ], h=9)
 
     # ============ Errors
@@ -372,15 +283,11 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
         ts("Server error rate",
            [target(ratio(f"{E},{FAIL}"), "server errors", "A"),
             target(f"max(morfeo_slo_error_ratio{{{S}}})", "SLO", "B")],
-           "percentunit", w=8, decimals=2, legend_calcs=["mean", "max"], soft_max=0.02,
+           "percentunit", w=12, decimals=2, legend_calcs=["mean", "max"], soft_max=0.02,
            overrides=[colored("server errors", C_5XX), dashed("SLO")]),
-        ts("Server errors by endpoint and code",
-           [target(f"sum by (endpoint, code) (rate(morfeo_requests_total{{{E},{FAIL}}}[$__rate_interval]))",
-                   "{{endpoint}} · {{code}}", "A")], "reqps", w=8, legend_calcs=["mean", "max"], decimals=2,
-           no_value="No server errors"),
         ts("Responses by HTTP status",
            [target(f"sum by (code) (rate(morfeo_requests_total{{{E}}}[$__rate_interval]))", "{{code}}", "A")],
-           "reqps", w=8, stack=True, legend_calcs=["mean"], decimals=1,
+           "reqps", w=12, stack=True, legend_calcs=["mean"], decimals=1,
            overrides=[{"matcher": {"id": "byRegexp", "options": "^2\\d\\d$"}, "properties": [fixed(C_OK)]},
                       {"matcher": {"id": "byRegexp", "options": "^4\\d\\d$"}, "properties": [fixed(C_4XX)]},
                       {"matcher": {"id": "byRegexp", "options": "^5\\d\\d$"}, "properties": [fixed(C_5XX)]},
@@ -399,9 +306,6 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
             target(f"sum by ({ep}) (increase(morfeo_response_time_seconds_sum{{{E}}}[{RANGE}])) / clamp_min("
                    f"sum by ({ep}) (increase(morfeo_response_time_seconds_count{{{E}}}[{RANGE}])), 1e-9)",
                    "", "H", True, "table"),
-            target(q_hist(0.5, by=ep, window=RANGE, fn="increase"), "", "C", True, "table"),
-            target(q_hist(0.95, by=ep, window=RANGE, fn="increase"), "", "D", True, "table"),
-            target(q_hist(0.99, by=ep, window=RANGE, fn="increase"), "", "E", True, "table"),
             target(ratio(f"{E},{FAIL}", window=RANGE, fn="increase", by=ep), "", "F", True, "table"),
             target(ratio(f'{E},result="client_4xx"', window=RANGE, fn="increase", by=ep), "", "G", True, "table"),
         ],
@@ -409,19 +313,16 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
             {"id": "merge", "options": {}},
             {"id": "organize", "options": {
                 "excludeByName": {"Time": True},
-                "indexByName": {ep: 0, "Value #A": 1, "Value #B": 2, "Value #H": 3, "Value #C": 4,
-                                "Value #D": 5, "Value #E": 6, "Value #F": 7, "Value #G": 8},
+                "indexByName": {ep: 0, "Value #A": 1, "Value #B": 2, "Value #H": 3, "Value #F": 4, "Value #G": 5},
                 "renameByName": {ep: "Endpoint", "Value #A": "Requests", "Value #B": "Requests/s",
-                                 "Value #H": "Mean", "Value #C": "p50", "Value #D": "p95", "Value #E": "p99",
-                                 "Value #F": "Server errors", "Value #G": "4xx"}}},
+                                 "Value #H": "Mean response time", "Value #F": "Server errors", "Value #G": "4xx"}}},
         ],
         "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}, "inspect": False},
                                      "noValue": "–"},
                         "overrides": [
                             by_name("Requests", prop("unit", "short"), prop("decimals", 0)),
                             by_name("Requests/s", prop("unit", "reqps"), prop("decimals", 2)),
-                            {"matcher": {"id": "byRegexp", "options": "^(Mean|p50|p95|p99)$"},
-                             "properties": [prop("unit", "s")]},
+                            by_name("Mean response time", prop("unit", "s")),
                             by_name("4xx", prop("unit", "percentunit"), prop("decimals", 2)),
                             by_name("Server errors", prop("unit", "percentunit"), prop("decimals", 2),
                                     prop("custom.cellOptions", {"type": "color-text"}),
@@ -434,10 +335,7 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
         ts("Requests per second by endpoint",
            [target(f"sum by (endpoint) (rate(morfeo_requests_total{{{E}}}[$__rate_interval]))", "{{endpoint}}",
                    "A")],
-           "reqps", stack=True, legend_calcs=["mean", "max"], decimals=1),
-        ts("Server error rate by endpoint",
-           [target(ratio(f"{E},{FAIL}", by="endpoint"), "{{endpoint}}", "A")],
-           "percentunit", decimals=2, soft_max=0.02, legend_calcs=["mean", "max"], fill=0),
+           "reqps", w=24, stack=True, legend_calcs=["mean", "max"], decimals=1),
     ], h=8)
 
     # ============ Application
@@ -446,96 +344,13 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
         ts("CPU",
            [target(f"sum(rate(container_cpu_usage_seconds_total{{{APP}}}[{CAD}]))", "used", "A"),
             target(f"sum(container_spec_cpu_quota{{{APP}}}) / 100000", "limit", "B")],
-           "short", w=8, decimals=2, axis_label="cores", legend_calcs=["mean", "max"],
+           "short", w=12, decimals=2, axis_label="cores", legend_calcs=["mean", "max"],
            overrides=[colored("used", C_USED), dashed("limit")]),
-        ts("CPU throttling",
-           [target(f"sum(rate(container_cpu_cfs_throttled_periods_total{{{APP}}}[{CAD}])) / "
-                   f"clamp_min(sum(rate(container_cpu_cfs_periods_total{{{APP}}}[{CAD}])), 1e-9)",
-                   "throttled periods", "A")],
-           "percentunit", w=8, decimals=0, legend_calcs=["mean", "max"], soft_max=0.25,
-           overrides=[colored("throttled periods", "orange")]),
         ts("Container memory",
            [target(f"sum(container_memory_working_set_bytes{{{APP}}})", "used", "A"),
             target(f"sum(container_spec_memory_limit_bytes{{{APP}}})", "limit", "B")],
-           "bytes", w=8, legend_calcs=["max"], overrides=[colored("used", C_MEM), dashed("limit")]),
+           "bytes", w=12, legend_calcs=["max"], overrides=[colored("used", C_MEM), dashed("limit")]),
     ], h=8)
-    L.line([
-        ts("JVM heap",
-           [target(f'sum(jvm_memory_used_bytes{{{JVM},area="heap"}})', "used", "A"),
-            target(f'sum(jvm_memory_committed_bytes{{{JVM},area="heap"}})', "committed", "B"),
-            target(f'sum(jvm_memory_max_bytes{{{JVM},area="heap"}})', "max", "C")],
-           "bytes", w=8, legend_calcs=["max"],
-           overrides=[colored("used", C_MEM), colored("committed", "blue", prop("custom.fillOpacity", 0)),
-                      dashed("max")]),
-        ts("Time in garbage collection",
-           [target(f"max(sum by (pod) (rate(jvm_gc_collection_seconds_sum{{{JVM}}}[$__rate_interval])))",
-                   "busiest replica", "A")],
-           "percentunit", w=8, decimals=1, legend_calcs=["mean", "max"], soft_max=0.05,
-           overrides=[colored("busiest replica", "orange")]),
-        ts("JVM threads", [target(f"sum(jvm_threads_current{{{JVM}}})", "live", "A"),
-                           target(f"sum(jvm_threads_deadlocked{{{JVM}}}) > 0", "deadlocked", "B")],
-           "short", w=8, decimals=0, legend_calcs=["max"],
-           overrides=[colored("live", "blue"), colored("deadlocked", "red")]),
-    ], h=8)
-
-    # ============ Pools
-    L.row("Thread and connection pools")
-    L.line([
-        ts("Web threads (Tomcat / Jetty)",
-           [target(f"sum(tomcat_threadpool_currentthreadsbusy{{{JVM}}}) or sum(jetty_threadpool_busythreads{{{JVM}}})",
-                   "busy", "A"),
-            target(f"sum(tomcat_threadpool_maxthreads{{{JVM}}}) or sum(jetty_threadpool_maxthreads{{{JVM}}})",
-                   "max", "B")],
-           "short", decimals=0, legend_calcs=["mean", "max"],
-           overrides=[colored("busy", C_USED), dashed("max")]),
-        ts("Database connection pool (HikariCP)",
-           [target(f"sum(hikari_activeconnections{{{JVM}}})", "active", "A"),
-            target(f"sum(hikari_totalconnections{{{JVM}}})", "pool size", "B"),
-            target(f"sum(hikari_threadsawaitingconnection{{{JVM}}})", "threads waiting", "C")],
-           "short", decimals=0, legend_calcs=["mean", "max"],
-           overrides=[colored("active", C_USED), dashed("pool size"),
-                      colored("threads waiting", "orange", prop("custom.fillOpacity", 25))]),
-    ], h=8)
-
-    # ============ Database (collapsed)
-    L.row("Database (PostgreSQL)", collapsed=True)
-    L.line([
-        ts("CPU",
-           [target(f"sum(rate(container_cpu_usage_seconds_total{{{PG}}}[{CAD}]))", "used", "A"),
-            target(f"sum(container_spec_cpu_quota{{{PG}}}) / 100000", "limit", "B")],
-           "short", w=8, decimals=2, axis_label="cores", legend_calcs=["mean", "max"],
-           overrides=[colored("used", C_USED), dashed("limit")]),
-        ts("Connections by state",
-           [target(f'sum by (state) (pg_stat_activity_count{{{PGX},state!=""}}) > 0', "{{state}}", "A"),
-            target(f'max(pg_settings_max_connections{{namespace="{ns_app}"}})', "max_connections", "B")],
-           "short", w=8, decimals=0, legend_calcs=["max"], stack=True,
-           overrides=[colored("active", C_USED), colored("idle", "#8e8e8e"),
-                      colored("idle in transaction", "orange"), legend_only("max_connections")]),
-        ts("Transactions per second",
-           [target(f"sum(rate(pg_stat_database_xact_commit{{{PGX}}}[$__rate_interval]))", "committed", "A"),
-            target(f"sum(rate(pg_stat_database_xact_rollback{{{PGX}}}[$__rate_interval]))", "rolled back", "B")],
-           "ops", w=8, decimals=1, legend_calcs=["mean", "max"],
-           overrides=[colored("committed", C_OK), colored("rolled back", C_5XX)]),
-    ], h=8)
-    L.line([
-        ts("Write and exclusive locks",
-           [target(f'sum by (mode) (pg_locks_count{{{PGX},mode!="accesssharelock"}}) > 0', "{{mode}}", "A")],
-           "short", w=6, decimals=0, legend_calcs=["max"], no_value="No locks"),
-        ts("Deadlocks and temporary files",
-           [target(f"sum(increase(pg_stat_database_deadlocks{{{PGX}}}[$__rate_interval]))", "deadlocks", "A"),
-            target(f"sum(rate(pg_stat_database_temp_bytes{{{PGX}}}[$__rate_interval]))", "temp files", "B")],
-           "short", w=6, decimals=0, legend_calcs=["max"],
-           overrides=[colored("deadlocks", C_5XX), colored("temp files", "orange"), right_axis("temp files", "Bps")]),
-        ts("Cache hit ratio",
-           [target(f"sum(rate(pg_stat_database_blks_hit{{{PGX}}}[$__rate_interval])) / clamp_min("
-                   f"sum(rate(pg_stat_database_blks_hit{{{PGX}}}[$__rate_interval])) + "
-                   f"sum(rate(pg_stat_database_blks_read{{{PGX}}}[$__rate_interval])), 1e-9)", "hits", "A")],
-           "percentunit", w=6, decimals=1, legend_calcs=["min", "mean"], fill=0,
-           overrides=[colored("hits", C_OK)]),
-        ts("Database size",
-           [target(f"sum by (datname) (pg_database_size_bytes{{{PGX}}})", "{{datname}}", "A")],
-           "bytes", w=6, legend_calcs=["lastNotNull"], fill=0),
-    ], h=7)
 
     # ============ Load generators (collapsed)
     L.row("Load generators", collapsed=True)
