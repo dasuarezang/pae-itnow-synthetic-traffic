@@ -62,7 +62,7 @@ java -jar target/simulador-usuarios.jar --duracion 3m --sesiones-hora 3000 --cur
 ## Tutorial: comprobar por vuestra cuenta que MORFEO funciona
 
 Guía paso a paso, desde un Windows 10/11 sin nada instalado, para repetir la
-comprobación de extremo a extremo de la rama `morfeo-jmx`. Al terminar habréis
+comprobación de extremo a extremo de la rama `CodigoLimpio`. Al terminar habréis
 visto con vuestros ojos que:
 
 1. los tests de los tres módulos pasan;
@@ -168,7 +168,7 @@ Docker Desktop no está arrancado todavía.
 Set-Location $HOME
 git clone https://github.com/dasuarezang/pae-itnow-synthetic-traffic.git
 Set-Location pae-itnow-synthetic-traffic
-git checkout morfeo-jmx
+git checkout CodigoLimpio
 git log --oneline -3     # el primero debe ser el último commit de la rama
 $repo = (Get-Location).Path
 ```
@@ -365,8 +365,8 @@ docker compose down -v     # además borra los datos de la base de datos
 
 ## Qué se ha hecho en la parte Java
 
-Rama `mejoras/backend-java`. Parte del backend inicial (Javalin, Java 17) y de
-la revisión de entradas que se pasó al bloque Python.
+Parte del backend inicial (Javalin, Java 17) y de la revisión de entradas que
+se pasó al bloque Python.
 
 ### 1. Revisión de la lista de problemas
 
@@ -419,7 +419,7 @@ cliente se da de alta en su primera visita y recorre los endpoints con esperas
 realistas. También hay retiradas sin fondos, algún JSON roto y bots que piden
 rutas inexistentes. Detalle en [su README](simulador-usuarios/README.md).
 
-### 5. Base de datos (rama `mejoras/backend-java-bd`)
+### 5. Base de datos
 
 El laboratorio irá en Kubernetes con varias réplicas de la app. Con los datos en
 memoria, cada pod tenía sus propios saldos y usuarios. Ahora están en
@@ -496,8 +496,11 @@ Lo que lee MORFEO de la parte Java, y que no se debe cambiar sin avisar:
 
 ## Pendiente: lo que falta por arreglar y lo que tenéis que comprobar vosotros
 
-Estado de la comprobación hecha el 2026-10-14 en la rama `morfeo-jmx` (Windows
-10, JDK 21, Docker Desktop 4.95, JMeter 5.6.3). **No se puede dar por perfecto:**
+Estado de la comprobación de extremo a extremo hecha el 2026-10-14 (Windows
+10, JDK 21, Docker Desktop 4.95, JMeter 5.6.3). El 2026-10-27, después de
+renombrar la carpeta del bloque Python a `morfeo-python` y de limpiar su código,
+se repitieron los tests de Python (140 pasan, 1 saltado) y los del laboratorio
+(171 pasan, 8 saltados) con el mismo resultado que antes. **No se puede dar por perfecto:**
 esto es lo que quedó sin hacer. Lo que sí se comprobó: 23/23 tests del backend,
 12/12 del simulador, unos 140 de Python (1 saltado), y la cadena completa con
 simulador → `trafico.json` → `morfeo generate` → `plan.jmx` → JMeter contra la

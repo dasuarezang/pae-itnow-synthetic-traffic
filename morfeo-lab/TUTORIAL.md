@@ -120,7 +120,7 @@ un contenedor y el JAR se puede compilar con Docker (paso 3).
 Set-Location $HOME
 git clone https://github.com/dasuarezang/pae-itnow-synthetic-traffic.git
 Set-Location pae-itnow-synthetic-traffic
-git checkout morfeo-lab
+git checkout CodigoLimpio
 $repo = (Get-Location).Path
 ```
 
