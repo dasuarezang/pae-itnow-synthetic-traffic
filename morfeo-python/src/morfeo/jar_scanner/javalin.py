@@ -82,10 +82,6 @@ class _Target:
     descriptor: str
 
 
-def _find_method(cls: ClassFile, name: str, descriptor: str) -> MemberInfo | None:
-    return next((m for m in cls.methods if m.name == name and m.descriptor == descriptor), None)
-
-
 class JavalinScanner:
     def __init__(self, classes: list[ClassFile], load: ClassLoader, schemas: SchemaBuilder, warnings: list[str]) -> None:
         self.classes = classes
@@ -179,7 +175,7 @@ class JavalinScanner:
                 ref = cp.member_ref(ins.operands[0])
                 if ref.name == "<init>" and ref.owner == last_new:
                     handler_cls = self.load(ref.owner)
-                    if handler_cls is not None and _find_method(handler_cls, *_HANDLE):
+                    if handler_cls is not None and handler_cls.find_method(*_HANDLE):
                         last_target = _Target(ref.owner, *_HANDLE)
             elif op in (INVOKEVIRTUAL, INVOKEINTERFACE, INVOKESTATIC):
                 ref = cp.member_ref(ins.operands[0])
@@ -188,7 +184,7 @@ class JavalinScanner:
                 if ref.owner == _APIBUILDER and ref.name == "path" and ref.descriptor.startswith(_GROUP):
                     if last_text is not None and last_target is not None and depth < _MAX_DEPTH:
                         group_cls = self.by_name.get(last_target.owner)
-                        group = _find_method(group_cls, last_target.name, last_target.descriptor) if group_cls else None
+                        group = group_cls.find_method(last_target.name, last_target.descriptor) if group_cls else None
                         if group_cls is not None and group is not None:
                             new_prefix = join_paths(prefix, javalin_to_template(last_text))
                             self._scan(group_cls, group, new_prefix, out, depth + 1)
@@ -226,7 +222,7 @@ class JavalinScanner:
             return
         seen.add(target)
         cls = self.by_name.get(target.owner) or self.load(target.owner)
-        method = _find_method(cls, target.name, target.descriptor) if cls else None
+        method = cls.find_method(target.name, target.descriptor) if cls else None
         if cls is None or method is None:
             return
         cp = cls.constant_pool

@@ -207,14 +207,13 @@ def read_logs(paths: Sequence[str | Path] | str | Path, config: ParserConfig) ->
     reason = reason.where(reason != "", field_reason)
     invalid = (reason != "").to_numpy()
     names = [f.name for f in files]
-    if invalid.any():
-        if not config.skip_invalid or invalid.all():
-            first = int(np.flatnonzero(invalid)[0])
-            where = f"{files[int(meta['file_idx'].iat[first])]}:{int(meta['line_no'].iat[first])}"
-            text = lines.iat[first][:200]
-            if config.skip_invalid:
-                raise LogParseError(f"ninguna línea válida; la primera falla en {where}: {reason.iat[first]}: {text!r}")
-            raise LogParseError(f"{where}: {reason.iat[first]}: {text!r}")
+    if invalid.any() and (not config.skip_invalid or invalid.all()):
+        first = int(np.flatnonzero(invalid)[0])
+        where = f"{files[int(meta['file_idx'].iat[first])]}:{int(meta['line_no'].iat[first])}"
+        text = lines.iat[first][:200]
+        if config.skip_invalid:
+            raise LogParseError(f"ninguna línea válida; la primera falla en {where}: {reason.iat[first]}: {text!r}")
+        raise LogParseError(f"{where}: {reason.iat[first]}: {text!r}")
     frame = frame[~invalid].reset_index(drop=True)
     meta = meta[~invalid].reset_index(drop=True)
     frame["source_file"] = pd.Series(np.array(names, dtype=object)[meta["file_idx"].to_numpy()], dtype="str")

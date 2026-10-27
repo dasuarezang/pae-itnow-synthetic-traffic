@@ -113,6 +113,18 @@ _MAPS = {
 _OPTIONALS = {"java.util.Optional"}
 
 _VALIDATION_PACKAGES = ("jakarta.validation.constraints.", "javax.validation.constraints.")
+# Anotaciones de Bean Validation que solo fijan una restricción con un valor constante.
+_FIXED_CONSTRAINTS: dict[str, tuple[str, Any]] = {
+    "Email": ("email", True),
+    "Positive": ("positive", True),
+    "PositiveOrZero": ("min", 0),
+    "Negative": ("negative", True),
+    "NegativeOrZero": ("max", 0),
+    "Past": ("past", True),
+    "PastOrPresent": ("past", True),
+    "Future": ("future", True),
+    "FutureOrPresent": ("future", True),
+}
 
 # Integer.MAX_VALUE: valor por defecto de @Size(max)
 _INT_MAX = 2**31 - 1
@@ -212,20 +224,9 @@ def validation_constraints(annotations: tuple[Annotation, ...]) -> tuple[dict[st
             v = ann.get("regexp")
             if isinstance(v, str):
                 constraints["pattern"] = v
-        elif simple == "Email":
-            constraints["email"] = True
-        elif simple == "Positive":
-            constraints["positive"] = True
-        elif simple == "PositiveOrZero":
-            constraints["min"] = 0
-        elif simple == "Negative":
-            constraints["negative"] = True
-        elif simple == "NegativeOrZero":
-            constraints["max"] = 0
-        elif simple in ("Past", "PastOrPresent"):
-            constraints["past"] = True
-        elif simple in ("Future", "FutureOrPresent"):
-            constraints["future"] = True
+        elif simple in _FIXED_CONSTRAINTS:
+            key, value = _FIXED_CONSTRAINTS[simple]
+            constraints[key] = value
         elif simple == "Digits":
             if isinstance(ann.get("integer"), int):
                 constraints["digits_integer"] = ann.get("integer")

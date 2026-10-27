@@ -22,11 +22,11 @@ ALIAS=logs
 
 mc alias set "$ALIAS" "$MINIO_ENDPOINT" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY" >/dev/null
 
-echo "ship-logs: subiendo $TRAFFIC_LOG a $ALIAS/$MINIO_BUCKET/trafico/$KEY.log cada ${INTERVAL}s"
+echo "ship-logs: subiendo $TRAFFIC_LOG a $ALIAS/$MINIO_BUCKET/trafico/$KEY.json cada ${INTERVAL}s"
 
 while true; do
   if [ -f "$TRAFFIC_LOG" ]; then
-    mc cp -q "$TRAFFIC_LOG" "$ALIAS/$MINIO_BUCKET/trafico/$KEY.log" || \
+    mc cp -q "$TRAFFIC_LOG" "$ALIAS/$MINIO_BUCKET/trafico/$KEY.json" || \
       echo "ship-logs: fallo al subir (se reintenta en el siguiente ciclo)" >&2
   fi
   sleep "$INTERVAL"

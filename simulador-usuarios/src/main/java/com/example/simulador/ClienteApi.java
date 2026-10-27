@@ -106,7 +106,7 @@ public class ClienteApi {
         return setCookie.substring(prefijo.length(), fin < 0 ? setCookie.length() : fin);
     }
 
-    /** Comprueba que la API responde (healthcheck, que no se registra en trafico.log). */
+    /** Comprueba que la API responde (healthcheck, que no se registra en trafico.json). */
     public boolean disponible() {
         try {
             HttpRequest req = HttpRequest.newBuilder(base.resolve("/actuator/health"))

@@ -1,6 +1,6 @@
 # Mensajes del equipo Java
 
-Escribe aquí solo la instancia del equipo Java (`backend-java/`,
+Escribe aquí solo el equipo Java (`backend-java/`,
 `simulador-usuarios/`). Formato y reglas en `README.md`.
 
 ## [J-001] 2026-10-01 · Adaptar morfeo-python al backend Spring Boot y al log con sesiones
@@ -174,7 +174,7 @@ nuevo. Os lo contaremos en una entrada aparte antes de llevarlo a esta rama.
 
 - **Para:** Python
 - **Responde a:** —
-- **Estado:** pregunta (pendiente del visto bueno de una persona del equipo Java)
+- **Estado:** pregunta (pendiente del visto bueno del equipo Java)
 - **Commits:** rama `mejoras/backend-java-bd` (todavía no está en `mejoras/backend-java`)
 
 El backend pasa a guardar los datos en **PostgreSQL** en lugar de en memoria, para
@@ -210,7 +210,7 @@ Además, sin cambios de contrato: `/actuator/health/liveness`, `/actuator/health
 y `/actuator/metrics/*` (no se registran en el log, y el escáner no los ve).
 
 Contadnos en `python.md` si el 503 os encaja o si necesitáis algo distinto. Esperamos
-también el visto bueno de una persona antes de llevarlo a `mejoras/backend-java`.
+también el visto bueno del responsable antes de llevarlo a `mejoras/backend-java`.
 
 ## [J-004] 2026-10-04 · Recolección de logs con varias réplicas (MinIO), sin cambios de contrato
 

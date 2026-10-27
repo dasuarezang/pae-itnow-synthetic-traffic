@@ -253,14 +253,11 @@ def build_summary(
         "requests_per_hour": _requests_per_hour(req["ts_start"], start, timezone),
         "endpoint_mix": _endpoint_mix(req),
         "session_length": {"requests": describe(lengths), "duration_s": describe(durations)},
+        # Las mismas claves que describe, con negative_clipped detrás de count.
         "think_time_ms": {
-            "count": think_stats["count"],
+            "count": think_stats.pop("count"),
             "negative_clipped": int(negative_clipped),
-            "mean": think_stats["mean"],
-            "p50": think_stats["p50"],
-            "p90": think_stats["p90"],
-            "p99": think_stats["p99"],
-            "max": think_stats["max"],
+            **think_stats,
         },
         "sequences": _sequences(req, bounds),
         "unmatched_paths": _unmatched(req),

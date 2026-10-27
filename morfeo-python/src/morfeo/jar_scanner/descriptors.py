@@ -244,9 +244,6 @@ def parse_field_descriptor(descriptor: str) -> JavaType:
     return t
 
 
-parse_field_signature = parse_field_descriptor
-
-
 def parse_method_descriptor(descriptor: str) -> tuple[tuple[JavaType, ...], JavaType]:
     """``(JLjava/lang/String;)V`` a ``((long, String), void)``."""
     sig = parse_method_signature(descriptor)

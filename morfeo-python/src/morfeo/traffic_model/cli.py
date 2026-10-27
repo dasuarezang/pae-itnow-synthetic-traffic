@@ -5,10 +5,24 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from morfeo.common import DEFAULT_SEED, read_requests_csv, write_json
 from morfeo.traffic_model.model import load_profile, only_matched, split_holdout, train, write_profile
 from morfeo.traffic_model.validate import format_report, validate
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+
+def _read_requests(path: Path, keep_unmatched: bool) -> tuple[pd.DataFrame, int]:
+    """requests.csv sin las rutas que no casan con el jar (salvo ``--keep-unmatched``) y cuántas se han quitado."""
+    requests, dropped = read_requests_csv(path), 0
+    if not keep_unmatched:
+        requests, dropped = only_matched(requests)
+        if dropped:
+            print(f"Se excluyen {dropped} peticiones a rutas sin endpoint en el jar (usa --keep-unmatched para conservarlas)")
+    return requests, dropped
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -29,11 +43,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     try:
-        requests, dropped = read_requests_csv(args.requests), 0
-        if not args.keep_unmatched:
-            requests, dropped = only_matched(requests)
-            if dropped:
-                print(f"Se excluyen {dropped} peticiones a rutas sin endpoint en el jar (usa --keep-unmatched para conservarlas)")
+        requests, dropped = _read_requests(args.requests, args.keep_unmatched)
         train_df, test_df = split_holdout(requests, args.holdout)
         profile = train(
             train_df,
@@ -74,11 +84,7 @@ def add_validate_arguments(parser: argparse.ArgumentParser) -> None:
 def run_validate(args: argparse.Namespace) -> int:
     try:
         # mismo filtro que morfeo train, para comparar el modelo con los mismos datos que vio
-        requests = read_requests_csv(args.requests)
-        if not args.keep_unmatched:
-            requests, dropped = only_matched(requests)
-            if dropped:
-                print(f"Se excluyen {dropped} peticiones a rutas sin endpoint en el jar (usa --keep-unmatched para conservarlas)")
+        requests, _ = _read_requests(args.requests, args.keep_unmatched)
         report = validate(load_profile(args.profile), requests, n_sessions=args.synthetic_sessions, seed=args.seed)
     except (OSError, ValueError) as exc:
         print(f"morfeo validate: {exc}", file=sys.stderr)

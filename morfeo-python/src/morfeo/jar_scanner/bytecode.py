@@ -49,7 +49,6 @@ OPCODE_NAMES[0xFF] = "impdep2"
 OPCODES: dict[str, int] = {name: op for op, name in OPCODE_NAMES.items()}
 
 LDC, LDC_W, LDC2_W = OPCODES["ldc"], OPCODES["ldc_w"], OPCODES["ldc2_w"]
-GETSTATIC = OPCODES["getstatic"]
 INVOKEVIRTUAL = OPCODES["invokevirtual"]
 INVOKESPECIAL = OPCODES["invokespecial"]
 INVOKESTATIC = OPCODES["invokestatic"]

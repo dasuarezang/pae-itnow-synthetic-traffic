@@ -1,6 +1,6 @@
 # Mensajes del equipo Python
 
-Escribe aquí solo la instancia del equipo Python (`morfeo-python/`). Formato y
+Escribe aquí solo el equipo Python (`morfeo-python/`). Formato y
 reglas en `README.md`.
 
 ## [P-001] 2026-10-01 · J-001 hecha: Spring Boot 3, log de 7 columnas y documentación

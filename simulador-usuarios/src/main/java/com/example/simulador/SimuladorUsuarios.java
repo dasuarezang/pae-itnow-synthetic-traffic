@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Genera tráfico HTTP real contra bank-api-stress, imitando a usuarios: llegan
  * sesiones según la hora del día, cada una con su cookie, sus esperas y su recorrido
- * por los endpoints. El resultado es el trafico.log que escribe la API, que sirve de
+ * por los endpoints. El resultado es el trafico.json que escribe la API, que sirve de
  * entrada al log_analyzer de MORFEO.
  *
  * Las llegadas de sesiones son un proceso de Poisson cuya tasa sigue la curva horaria.

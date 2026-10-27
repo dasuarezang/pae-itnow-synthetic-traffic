@@ -353,7 +353,7 @@ class SpringScanner:
                 by_descriptor.setdefault((m.name, m.descriptor), group)
         out: list[Endpoint] = []
         for decls in groups:
-            mapping = next((read_mapping(d.method.annotations) for d in decls if read_mapping(d.method.annotations)), None)
+            mapping = next((m for m in (read_mapping(d.method.annotations) for d in decls) if m), None)
             if mapping is None:
                 continue
             out.extend(self._build(cls, decls, class_mapping, mapping))

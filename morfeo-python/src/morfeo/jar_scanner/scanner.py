@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from morfeo.common import SCHEMA_VERSION, read_json, write_json
-from morfeo.jar_scanner.appconfig import load_app_config
+from morfeo.jar_scanner.appconfig import AppConfig, load_app_config
 from morfeo.jar_scanner.classfile import ClassFile, ClassFormatError, parse_class
 from morfeo.jar_scanner.dto import SchemaBuilder
 from morfeo.jar_scanner.jarfile import JarArchive, class_version_range
@@ -18,9 +18,8 @@ from morfeo.jar_scanner.spring import find_spring_endpoints
 STRING_SCHEMA = {"type": "string", "java_type": "java.lang.String"}
 
 
-def _context_path(jar: JarArchive, warnings: list[str]) -> str:
+def _context_path(config: AppConfig, warnings: list[str]) -> str:
     """``server.servlet.context-path`` más ``spring.mvc.servlet.path``, o vacío."""
-    config = load_app_config(jar.resource_text)
     parts = []
     for key in ("server.servlet.context-path", "spring.mvc.servlet.path"):
         value = config.get(key)
@@ -77,7 +76,7 @@ def scan_jar(
         if detect_javalin:
             endpoints += find_javalin_endpoints(classes, jar.load_class, schemas, warnings)
 
-        context_path = _context_path(jar, warnings) if apply_context_path else ""
+        context_path = _context_path(config, warnings) if apply_context_path else ""
         for e in endpoints:
             e.path = join_paths(context_path, e.path) if context_path else normalize_path(e.path)
             e.fill_path_params(STRING_SCHEMA)

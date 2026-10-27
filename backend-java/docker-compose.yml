@@ -3,7 +3,7 @@
 #   mvn clean package -DskipTests
 #   docker compose up -d --build
 #
-# El log de tráfico queda en ./logs/trafico.log. Además, el sidecar
+# El log de tráfico queda en ./logs/trafico.json. Además, el sidecar
 # `log-shipper` sube periódicamente una foto de ese log a MinIO
 # (trafico/<hostname>.log), simulando lo que hará cada pod cuando haya varias
 # réplicas en Kubernetes. Para juntar lo subido en un solo fichero:
@@ -44,7 +44,7 @@ services:
       DB_TIMEOUT_MS: "5000"
       MAX_THREADS: "200"
       ACCEPT_COUNT: "100"
-      TRAFFIC_LOG: /logs/trafico.log
+      TRAFFIC_LOG: /logs/trafico.json
     ports:
       - "7070:7070"
     volumes:
@@ -90,7 +90,7 @@ services:
       MINIO_BUCKET: trafico-logs
       MINIO_ACCESS_KEY: morfeo
       MINIO_SECRET_KEY: morfeo-secreto
-      TRAFFIC_LOG: /logs/trafico.log
+      TRAFFIC_LOG: /logs/trafico.json
       LOG_SHIP_KEY: app          # fijo en local (una sola réplica); en k8s, el hostname del pod
       LOG_SHIP_INTERVAL: "15"
     entrypoint: ["sh", "/scripts/ship-logs.sh"]

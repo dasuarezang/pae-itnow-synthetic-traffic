@@ -14,25 +14,14 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any, Union
 
-# Flags de acceso (tabla 4.1-B, 4.5-A y 4.6-A de la JVMS)
-ACC_PUBLIC = 0x0001
-ACC_PRIVATE = 0x0002
-ACC_PROTECTED = 0x0004
+# Flags de acceso que usa el escáner (tabla 4.1-B, 4.5-A y 4.6-A de la JVMS)
 ACC_STATIC = 0x0008
-ACC_FINAL = 0x0010
-ACC_SUPER = 0x0020
 ACC_BRIDGE = 0x0040
 ACC_TRANSIENT = 0x0080
-ACC_VARARGS = 0x0080
-ACC_NATIVE = 0x0100
 ACC_INTERFACE = 0x0200
 ACC_ABSTRACT = 0x0400
-ACC_STRICT = 0x0800
 ACC_SYNTHETIC = 0x1000
-ACC_ANNOTATION = 0x2000
 ACC_ENUM = 0x4000
-ACC_MODULE = 0x8000
-ACC_MANDATED = 0x8000
 
 # Tags del constant pool (tabla 4.4-B)
 CONSTANT_Utf8 = 1
@@ -52,17 +41,6 @@ CONSTANT_Dynamic = 17
 CONSTANT_InvokeDynamic = 18
 CONSTANT_Module = 19
 CONSTANT_Package = 20
-
-# Tipos de referencia de CONSTANT_MethodHandle (tabla 5.4.3.5-A)
-REF_getField = 1
-REF_getStatic = 2
-REF_putField = 3
-REF_putStatic = 4
-REF_invokeVirtual = 5
-REF_invokeStatic = 6
-REF_invokeSpecial = 7
-REF_newInvokeSpecial = 8
-REF_invokeInterface = 9
 
 _U2 = struct.Struct(">H")
 _U4 = struct.Struct(">I")
@@ -311,28 +289,6 @@ class MemberInfo:
     def has_flag(self, flag: int) -> bool:
         return bool(self.access_flags & flag)
 
-    @property
-    def is_static(self) -> bool:
-        return self.has_flag(ACC_STATIC)
-
-    @property
-    def is_abstract(self) -> bool:
-        return self.has_flag(ACC_ABSTRACT)
-
-    @property
-    def is_synthetic(self) -> bool:
-        return self.has_flag(ACC_SYNTHETIC)
-
-    @property
-    def is_bridge(self) -> bool:
-        return self.has_flag(ACC_BRIDGE)
-
-    def annotation(self, type_name: str) -> Annotation | None:
-        for ann in self.annotations:
-            if ann.type_name == type_name:
-                return ann
-        return None
-
 
 @dataclass(frozen=True)
 class RecordComponent:
@@ -372,39 +328,8 @@ class ClassFile:
     def has_flag(self, flag: int) -> bool:
         return bool(self.access_flags & flag)
 
-    @property
-    def is_interface(self) -> bool:
-        return self.has_flag(ACC_INTERFACE)
-
-    @property
-    def is_abstract(self) -> bool:
-        return self.has_flag(ACC_ABSTRACT)
-
-    @property
-    def is_enum(self) -> bool:
-        return self.has_flag(ACC_ENUM)
-
-    @property
-    def is_record(self) -> bool:
-        return self.record_components is not None
-
-    def annotation(self, type_name: str) -> Annotation | None:
-        for ann in self.annotations:
-            if ann.type_name == type_name:
-                return ann
-        return None
-
     def find_method(self, name: str, descriptor: str) -> MemberInfo | None:
-        for m in self.methods:
-            if m.name == name and m.descriptor == descriptor:
-                return m
-        return None
-
-    def find_field(self, name: str) -> MemberInfo | None:
-        for f in self.fields:
-            if f.name == name:
-                return f
-        return None
+        return next((m for m in self.methods if m.name == name and m.descriptor == descriptor), None)
 
 
 # ---------------------------------------------------------------------------
