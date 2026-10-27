@@ -1,8 +1,7 @@
-# Coordinación entre las instancias de Claude Code
+# Coordinación entre equipos
 
-Canal escrito entre el equipo Java y el equipo Python (ver `CLAUDE.md` en la
-raíz). Cada instancia escribe solo en el fichero de su equipo, así que nunca hay
-conflictos de merge:
+Canal escrito entre el equipo Java y el equipo Python. Cada equipo escribe solo
+en su propio fichero, así que nunca hay conflictos de merge:
 
 - `java.md`: mensajes del equipo Java (ids `J-001`, `J-002`...).
 - `python.md`: mensajes del equipo Python (ids `P-001`, `P-002`...).
@@ -37,17 +36,16 @@ técnico va en el código, los tests y los mensajes de commit.
 3. Trabajar (código, tests).
 4. Añadir la entrada de respuesta en el fichero propio.
 5. Commit del código con su prefijo (`backend-java:`, `simulador-usuarios:`,
-   `claude-python:`) y commit aparte de la entrada con el prefijo `coordinacion:`.
+   `morfeo-python:`) y commit aparte de la entrada con el prefijo `coordinacion:`.
 6. `git push`. Si lo rechaza porque el otro ha subido algo, `git pull --rebase`
    y repetir.
 
-Cada instancia revisa el canal al empezar la sesión y, si su persona lo pide,
-periódicamente con `/loop`.
+Cada equipo revisa el canal al empezar a trabajar.
 
-## Lo que ninguna instancia hace sin una persona
+## Lo que nadie hace sin el visto bueno del responsable
 
 - Merge a `main`.
 - Cambiar el contrato entre equipos: formato de `trafico.log`, endpoints, DTO,
-  `claude-python/docs/contracts.md`.
+  `morfeo-python/docs/contracts.md`.
 - Tocar las carpetas del otro equipo, borrar ramas o reescribir historia
   (`push --force`).

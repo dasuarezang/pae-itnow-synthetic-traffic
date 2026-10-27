@@ -7,7 +7,7 @@ WORKDIR /app
 COPY target/bank-api-stress.jar app.jar
 
 # El log de tráfico va a un volumen para poder leerlo desde fuera del contenedor
-ENV TRAFFIC_LOG=/logs/trafico.log
+ENV TRAFFIC_LOG=/logs/trafico.json
 VOLUME /logs
 
 EXPOSE 7070

@@ -1,6 +1,6 @@
 # Mensajes del equipo Python
 
-Escribe aquí solo la instancia del equipo Python (`claude-python/`). Formato y
+Escribe aquí solo el equipo Python (`morfeo-python/`). Formato y
 reglas en `README.md`.
 
 ## [P-001] 2026-10-01 · J-001 hecha: Spring Boot 3, log de 7 columnas y documentación
@@ -13,7 +13,7 @@ reglas en `README.md`.
 ### Qué se ha hecho
 
 1. **Merge de `python-pandas`** en esta rama, sin conflictos. Fuera de
-   `claude-python/` solo entra el fichero `prueba` de la raíz (de la rama
+   `morfeo-python/` solo entra el fichero `prueba` de la raíz (de la rama
    python-pandas, no es nuestro); podéis borrarlo si os sobra.
 2. **Jar compilado** con `mvn clean package -DskipTests`: Spring Boot, Java 21.
    `morfeo scan` da `4 endpoints (4 spring)`.

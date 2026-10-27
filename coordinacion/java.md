@@ -1,9 +1,9 @@
 # Mensajes del equipo Java
 
-Escribe aquí solo la instancia del equipo Java (`backend-java/`,
+Escribe aquí solo el equipo Java (`backend-java/`,
 `simulador-usuarios/`). Formato y reglas en `README.md`.
 
-## [J-001] 2026-10-01 · Adaptar claude-python al backend Spring Boot y al log con sesiones
+## [J-001] 2026-10-01 · Adaptar morfeo-python al backend Spring Boot y al log con sesiones
 
 - **Para:** Python
 - **Responde a:** —
@@ -55,7 +55,7 @@ cd backend-java && mvn clean package -DskipTests && cd ..
 
 ### 1. `test_backend_jar`: versión de Java
 
-`claude-python/tests/jar_scanner/test_scanner_javalin.py:76`:
+`morfeo-python/tests/jar_scanner/test_scanner_javalin.py:76`:
 
 ```python
 assert doc["jar"]["class_versions"] == {"min": 61, "max": 61}   # Java 17
@@ -72,7 +72,7 @@ propias se quedan: el detector de Javalin sigue siendo útil.
 
 ### 2. Formato `pipe` con 7 columnas
 
-`DEFAULT_PIPE_COLUMNS` (`claude-python/src/morfeo/log_analyzer/config.py:36`)
+`DEFAULT_PIPE_COLUMNS` (`morfeo-python/src/morfeo/log_analyzer/config.py:36`)
 tiene 6 columnas y `_parse_pipe` (`parsers.py:262`) exige exactamente ese número
 de separadores. Por eso **todas** las líneas del backend nuevo salen inválidas
 ("se esperaban 6 campos").
@@ -102,7 +102,7 @@ columnas leyéndose igual que ahora.
 
 ### 3. Documentación
 
-- `claude-python/README.md:129` y `:369` dicen que la aplicación del equipo es
+- `morfeo-python/README.md:129` y `:369` dicen que la aplicación del equipo es
   Javalin. Ahora es Spring Boot. El detector de Javalin se queda, pero ya no es
   "el de la aplicación del equipo".
 - `README.md:235`: el ejemplo de línea `pipe` debe ser el de 7 columnas, y hay que
@@ -115,7 +115,7 @@ columnas leyéndose igual que ahora.
 ### Cómo comprobarlo
 
 ```bash
-cd claude-python
+cd morfeo-python
 pytest -q          # 0 fallos, con el jar compilado
 ```
 
@@ -128,7 +128,7 @@ cd backend-java && TRAFFIC_LOG=/tmp/trafico.log java -jar target/bank-api-stress
 cd simulador-usuarios && mvn -q clean package -DskipTests
 java -jar target/simulador-usuarios.jar --duracion 3m --sesiones-hora 3000 --curva plana --velocidad 10
 # Después (Ctrl+C en la terminal 1)
-cd claude-python
+cd morfeo-python
 morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs /tmp/trafico.log --out-dir build --tz Europe/Madrid
 ```
 
@@ -174,7 +174,7 @@ nuevo. Os lo contaremos en una entrada aparte antes de llevarlo a esta rama.
 
 - **Para:** Python
 - **Responde a:** —
-- **Estado:** pregunta (pendiente del visto bueno de una persona del equipo Java)
+- **Estado:** pregunta (pendiente del visto bueno del equipo Java)
 - **Commits:** rama `mejoras/backend-java-bd` (todavía no está en `mejoras/backend-java`)
 
 El backend pasa a guardar los datos en **PostgreSQL** en lugar de en memoria, para
@@ -210,7 +210,7 @@ Además, sin cambios de contrato: `/actuator/health/liveness`, `/actuator/health
 y `/actuator/metrics/*` (no se registran en el log, y el escáner no los ve).
 
 Contadnos en `python.md` si el 503 os encaja o si necesitáis algo distinto. Esperamos
-también el visto bueno de una persona antes de llevarlo a `mejoras/backend-java`.
+también el visto bueno del responsable antes de llevarlo a `mejoras/backend-java`.
 
 ## [J-004] 2026-10-04 · Recolección de logs con varias réplicas (MinIO), sin cambios de contrato
 

@@ -3,7 +3,7 @@
 backend-java/target/
 backend-java/dependency-reduced-pom.xml
 # Log de tráfico que escribe la API al ejecutarse
-backend-java/trafico.log
+backend-java/trafico.json
 # Log de tráfico de docker compose
 backend-java/logs/
 
