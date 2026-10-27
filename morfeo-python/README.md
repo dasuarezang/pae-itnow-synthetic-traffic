@@ -433,7 +433,9 @@ peticiones no aporta información y los endpoints se pueden elegir según su pes
 python -m pytest
 ```
 
-Son 89 tests y tardan unos 20 s. Los del escáner compilan con `javac` una app
+Son 141 tests (140 pasan y 1 se salta) y tardan unos 3 minutos, porque
+algunos ejecutan JMeter de verdad; si `JMETER_HOME` no está definido, esos se
+saltan. Los del escáner compilan con `javac` una app
 Spring de ejemplo, una app Javalin y un war, y montan los jars igual que
 Spring Boot. Si no hay JDK instalado, esos tests se saltan. El test de
 integración ejecuta `morfeo generate` sobre el jar real del backend.
