@@ -14,6 +14,9 @@ from ..errors import LabError
 from ..kube import Kube
 from ..shell import cmd_name, run_bytes, run_to_files
 from ..units import fmt_duration, ms, num, plural
+from .stop import BY_TEXT, AutoStop, StopRequest, StopServer
+
+STOP_TIMEOUT = 180   # seconds the generators have to stop after a stop request
 
 
 # ====================================================================== files in and out of a pod
@@ -44,9 +47,19 @@ _POLL = ("import os, urllib.request\n"
          "print('DONE' if os.path.exists('/work/.done') else 'RUNNING')\n"
          "print('SETUP_DONE' if os.path.exists('/work/.setup-done') else 'SETUP_PENDING')\n"
          "try:\n"
+         "    print(open('/work/.stop').read().replace('\\n', ' ').strip() or '{}')\n"
+         "except OSError:\n"
+         "    print('-')\n"
+         "try:\n"
          "    print(urllib.request.urlopen('http://127.0.0.1:9270/metrics', timeout=3).read().decode())\n"
          "except Exception:\n"
          "    pass\n")
+
+_REQUEST_STOP = ("import os, sys\n"
+                 "if not os.path.exists('/work/.stop'):\n"
+                 "    with open('/work/.stop.tmp', 'w') as fh:\n"
+                 "        fh.write(sys.argv[1])\n"
+                 "    os.replace('/work/.stop.tmp', '/work/.stop')\n")
 
 
 class GeneratorPod:
@@ -59,17 +72,25 @@ class GeneratorPod:
     def sh(self, script: str, check=True, timeout=60) -> str:
         return self.kube.exec(self.ns, self.pod, "sh", "-c", script, check=check, timeout=timeout)
 
-    def poll(self) -> tuple[bool, bool, str]:
-        """(finished?, setUp thread groups ended?, the live metrics of the pod) in ONE exec, so that the live line does
-        not depend on Prometheus (no discovery or scrape delay) and works with the monitoring disabled."""
+    def poll(self) -> tuple[bool, bool, str, str | None]:
+        """(finished?, setUp thread groups ended?, the live metrics of the pod, the stop request if there is one) in ONE
+        exec, so that the live line does not depend on Prometheus (no discovery or scrape delay) and works with the
+        monitoring disabled. The stop request is the JSON someone wrote to /work/.stop ('{}' for a bare file)."""
         txt = self.kube.exec(self.ns, self.pod, "python3", "-c", _POLL, check=False, timeout=20)
         state, _, rest = txt.partition("\n")
-        setup, _, body = rest.partition("\n")
-        return state.strip() == "DONE", setup.strip() == "SETUP_DONE", body
+        setup, _, rest = rest.partition("\n")
+        stop, _, body = rest.partition("\n")
+        stop = stop.strip()
+        return state.strip() == "DONE", setup.strip() == "SETUP_DONE", body, (None if stop in ("", "-") else stop)
 
     def touch(self, marker: str, check=False):
         """Create a marker file in the pod. The ones that start the test must not fail silently (`check`)."""
         self.sh(f"touch /work/{marker}", check=check, timeout=20)
+
+    def request_stop(self, payload: str):
+        """Ask JMeter to stop: /work/.stop with the reason as JSON. The first request wins, so the reason of the
+        stop is never overwritten by a later one. The text goes as an argument: nothing to quote."""
+        self.kube.exec(self.ns, self.pod, "python3", "-c", _REQUEST_STOP, payload, check=False, timeout=20)
 
     def push_dir(self, src: Path, dst: str):
         run_bytes(self.kube.k("exec", "-i", "-n", self.ns, self.pod, "--", "tar", "xf", "-", "-C", dst), tar_dir(src))
@@ -195,10 +216,15 @@ _METRIC = re.compile(r'^(morfeo_requests_total|morfeo_response_time_seconds_buck
                      r'(?:\{(.*)\})? ([0-9.eE+-]+|NaN)$')
 
 
+def _label(labels: str, name: str) -> str:
+    m = re.search(name + r'="((?:[^"\\]|\\.)*)"', labels)
+    return m.group(1).replace('\\"', '"').replace("\\\\", "\\") if m else "?"
+
+
 def parse_exporter(texts: list[str]) -> dict:
-    """Totals over every generator: requests of the load stage, failed ones, histogram buckets {bound: count},
-    active users, and the requests of the setUp stage."""
-    total = {"req": 0.0, "fail": 0.0, "le": {}, "users": 0.0, "setup": 0.0}
+    """Totals over every generator: requests of the load stage, failed ones (also by (endpoint, code)), histogram
+    buckets {bound: count}, active users, and the requests of the setUp stage."""
+    total = {"req": 0.0, "fail": 0.0, "fail_by": {}, "le": {}, "users": 0.0, "setup": 0.0}
     for txt in texts:
         for line in txt.splitlines():
             m = _METRIC.match(line.strip())
@@ -218,6 +244,8 @@ def parse_exporter(texts: list[str]) -> dict:
                 total["req"] += v
                 if re.search(r'result="(server_5xx|network|assertion)"', labels):
                     total["fail"] += v
+                    key = (_label(labels, "endpoint"), _label(labels, "code"))
+                    total["fail_by"][key] = total["fail_by"].get(key, 0.0) + v
             else:
                 le = re.search(r'le="([^"]+)"', labels).group(1)
                 bound = float("inf") if le == "+Inf" else float(le)
@@ -273,14 +301,15 @@ class LiveStats:
 
 
 def live_line(st: LiveStats, elapsed: float, planned: float | None, ramp: float, finished: int, generators: int,
-              error_limit_pct: float | None) -> str:
+              error_limit_pct: float | None, stopping: bool = False) -> str:
     sep = dim(f" {SYM['sep']} ")
     if planned:
         phase = ("ramp-up" if elapsed < ramp else "steady load") if elapsed < planned else "finishing"
+        phase = color("1;31", "stopping") if stopping else phase
         head = (f"{progress_bar(elapsed / planned)} {bold(fmt_duration(elapsed))}"
                 f"{dim('/' + fmt_duration(planned))} · {phase}")
     else:
-        head = f"{bold(fmt_duration(elapsed))} · ends by iterations"
+        head = f"{bold(fmt_duration(elapsed))} · " + (color("1;31", "stopping") if stopping else "ends by iterations")
     parts = [head]
     if st.rps is None:
         parts.append(dim("setting up" if st.setup_requests and not st.total else "waiting for the first responses"))
@@ -302,32 +331,72 @@ def live_line(st: LiveStats, elapsed: float, planned: float | None, ramp: float,
 
 def watch(kube: Kube, stats: LiveStats | None, job: str, ns: str, gens: list[GeneratorPod], t_start: float,
           planned: float | None, ramp: float, error_limit: float | None, max_duration: float, *, quiet=False,
-          timeout: float | None = None):
+          timeout: float | None = None, autostop: AutoStop | None = None, stop_page: StopServer | None = None,
+          stopped: StopRequest | None = None) -> StopRequest | None:
     """Wait until every generator wrote `.done`, redrawing the live line every second (the generators are polled
-    every 5 s). Fails fast if a generator pod dies, and stops the test at the lab's duration limit."""
+    every 5 s). Fails fast if a generator pod dies.
+
+    Stops the test (once) when someone asks for it on the stop page, when `morfeo-lab stop` wrote the request in the
+    pods, when `autostop` sees too many server errors, or at the lab's duration limit. Returns the stop request, or
+    None when the test ended by itself. `stopped` is a stop already sent (Ctrl+C)."""
     generators = len(gens)
     roster = Roster(kube, ns, job, {sh.pod for sh in gens})
     t0 = time.time()
-    tick, finished, stopped = 0, 0, False
+    tick, finished = 0, 0
+    stop = stopped
+    stop_deadline = time.time() + STOP_TIMEOUT if stop else None
+
+    def send(req: StopRequest, message: str):
+        nonlocal stop, stop_deadline
+        stop, stop_deadline = req, time.time() + STOP_TIMEOUT
+        LIVE.stop()
+        warn(message)
+        in_parallel(lambda sh: sh.request_stop(req.payload()), gens)
+
     try:
         while True:
+            if stop is None and stop_page is not None and (req := stop_page.take()) is not None:
+                send(req, "Stop requested on the stop page: stopping the load; the results so far are kept.")
             if tick % 5 == 0 or (stats and stats.load_start is None):
                 polled = in_parallel(lambda sh: sh.poll(), gens)
-                finished = sum(1 for d, _, _ in polled if d)
+                finished = sum(1 for d, _, _, _ in polled if d)
+                texts = [txt for _, _, txt, _ in polled]
                 if stats:
-                    stats.update([txt for _, _, txt in polled], time.time())
+                    stats.update(texts, time.time())
                 if finished == generators:
-                    return
+                    return stop
                 roster.check()
                 if timeout and time.time() - t0 > timeout:
                     raise LabError(f"The generators did not stop within {int(timeout)} s")
-                if not stopped and time.time() - t_start > max_duration:
-                    warn(f"The test reached the lab limit of {fmt_duration(max_duration)} "
-                         "(generators.max_duration): stopping it; the results so far are kept.")
-                    in_parallel(lambda sh: sh.touch(".stop"), gens)
-                    stopped = True
+                if stop_deadline and time.time() > stop_deadline:
+                    # never lose the results for this: what the generators wrote so far is collected as it is
+                    warn(f"{generators - finished} of {generators} generators did not stop within {STOP_TIMEOUT} s of "
+                         "the stop request: collecting what they wrote so far")
+                    return stop
+                if stop is not None:
+                    # a request that did not reach a pod (an exec that failed or timed out) is sent again
+                    missing = [sh for sh, (done, _, _, st) in zip(gens, polled) if not done and st is None]
+                    if missing:
+                        in_parallel(lambda sh: sh.request_stop(stop.payload()), missing)
+                else:
+                    held = next((StopRequest.parse(st) for _, _, _, st in polled if st), None)
+                    if held is not None:   # `morfeo-lab stop` wrote it in some pods: make sure every pod has it
+                        send(held, f"Stop requested ({BY_TEXT.get(held.by, held.by)}): stopping the load; "
+                                   "the results so far are kept.")
+                    # a pod that could not be read is left out of the totals; comparing such a sample with a
+                    # complete one would count that pod's whole history as new errors: wait for a complete sample
+                    elif autostop is not None and all(texts) and (
+                            req := autostop.check(parse_exporter(texts), time.time())):
+                        send(req, f"Automatic stop. {req.reason}. The results so far are kept "
+                                  "(turn this off with run --no-autostop).")
+                    elif time.time() - t_start > max_duration:
+                        send(StopRequest("time_limit", f"The test reached the lab limit of {fmt_duration(max_duration)} "
+                                                       "(generators.max_duration)"),
+                             f"The test reached the lab limit of {fmt_duration(max_duration)} "
+                             "(generators.max_duration): stopping it; the results so far are kept.")
             if not quiet and stats:
-                LIVE.update(live_line(stats, time.time() - t_start, planned, ramp, finished, generators, error_limit))
+                LIVE.update(live_line(stats, time.time() - t_start, planned, ramp, finished, generators, error_limit,
+                                      stopping=stop is not None))
             tick += 1
             time.sleep(1)
     finally:

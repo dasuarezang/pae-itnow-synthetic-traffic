@@ -30,7 +30,7 @@ LAB_DEFAULTS: dict = {
         "nodes": {"app": 1, "generators": 1},
         "image_loader": "auto",
         "registry": None,
-        "ports": {"grafana": 3000, "prometheus": 9090, "app": 7070},
+        "ports": {"grafana": 3000, "prometheus": 9090, "app": 7070, "stop": 7071},
     },
     "namespaces": {"app": "morfeo-app", "generators": "morfeo-generators", "monitoring": "morfeo-monitoring"},
     "generators": {
@@ -59,6 +59,10 @@ LAB_DEFAULTS: dict = {
         "storage": "10Gi",
         "profiling": {"enabled": True, "event": "cpu", "interval": "20ms", "chunk": "10s"},
     },
+    # Stops a test by itself when the server fails: more than `server_error_pct` % of the requests of the last `window`
+    # are server errors (5xx, no response, failed assertion), and at least `min_errors` of them. `run --no-autostop`
+    # turns it off for one run (saturation tests, where 503s are what is being looked for).
+    "autostop": {"enabled": True, "window": "10s", "server_error_pct": 1.0, "min_errors": 3},
     "regression": {"latency_pct": 15, "error_rate_pp": 0.5},
     "results": {"dir": "results"},
 }
@@ -142,6 +146,19 @@ def load_lab(path: str | None = None) -> dict:
         parse_duration(gen["max_duration"])
     except ValueError:
         errs.append("generators.max_duration must be a duration, for example 2h or 90m")
+    auto = cfg["autostop"]
+    try:
+        if parse_duration(auto["window"]) < 5:
+            raise ValueError
+    except ValueError:
+        errs.append("autostop.window must be a duration of at least 5 s, for example 10s")
+    for key, cast in (("server_error_pct", float), ("min_errors", int)):
+        try:
+            auto[key] = cast(auto[key])
+            if auto[key] < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            errs.append(f"autostop.{key} must be a number of 0 or more")
     if prof.get("event") not in PROFILE_EVENTS:
         errs.append(f"monitoring.profiling.event must be one of {', '.join(PROFILE_EVENTS)}")
     for key, lo in (("interval", 0.001), ("chunk", 5)):

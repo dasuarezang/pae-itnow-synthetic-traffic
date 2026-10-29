@@ -28,6 +28,9 @@ STATUS_TEXT = {"pass": "Met", "fail": "Not met", "warn": "Review"}
 MODEL_TEXT = {"closed": "closed model", "throughput": "fixed request rate", "open": "open model", "mixed": "mixed model"}
 CLASS_TEXT = {"server_5xx": "Server 5xx", "network": "No response", "assertion": "Failed assertion",
               "client_4xx": "Client 4xx"}
+STOP_TEXT = {"autostop": "Stopped automatically", "terminal": "Stopped by hand (morfeo-lab stop)",
+             "grafana": "Stopped by hand (stop page, Grafana)", "ctrl_c": "Stopped by hand (Ctrl+C)",
+             "time_limit": "Stopped at the lab time limit"}
 SEVERITY_TEXT = {"critical": "critical", "serious": "serious", "warning": "warning", "info": "info", "good": "ok"}
 THEME_BUTTON = ('<button class="theme" id="theme-toggle" type="button" aria-label="Switch theme">'
                 '<span class="i-sun">☀</span><span class="i-moon">☾</span></button>')
@@ -342,6 +345,72 @@ def _profile(s: dict, folder: str) -> str:
             f'{_count(prof.get("replicas", 1), "replica", "replicas")}{link}</p>' + bar + tables)
 
 
+def _clock_at(epoch: float | None) -> str:
+    return datetime.fromtimestamp(epoch).strftime("%H:%M:%S") if epoch else ""
+
+
+def _failure(s: dict, folder: str) -> str:
+    """Why the test stopped and where the server started to fail: the first error, the session that made it, the
+    endpoints with server errors and the log of the application around it."""
+    f = s.get("failure")
+    if not f:
+        return ""
+    out = ["<h3>Where it failed</h3>"]
+    st = f.get("stop")
+    if st:
+        when = (f' at {fmt_clock(st["at_s"])} into the load' if st.get("at_s") is not None else "") \
+            + f' ({_clock_at(st.get("at"))})'
+        out.append(f'<p class="callout bad"><b>{E(STOP_TEXT.get(st["by"], "Stopped"))}</b>{E(when)}. '
+                   f'{E(st["reason"])}</p>')
+    first = f.get("first")
+    if first:
+        msg = f' · <span class="muted">{E(first["message"])}</span>' if first.get("message") else ""
+        out.append(f'<p class="cap">First server error at <b>{fmt_clock(first["at_s"])}</b> into the load '
+                   f'({_clock_at(first.get("at_epoch"))}): <span class="mono">{E(first["endpoint"])}</span> answered '
+                   f'<b>{E(first["code"])}</b> after {_ms(first["elapsed_ms"])}{msg}</p>')
+        sess = first.get("session")
+        if sess and sess.get("requests"):
+            who = " · ".join(x for x in (f'client <span class="mono">{E(sess["client_id"])}</span>' if sess.get("client_id") else "",
+                                         f'session <span class="mono">{E(sess["session_id"])}</span>' if sess.get("session_id") else "") if x)
+            reqs = sess["requests"]
+            rows = "".join(
+                f'<tr class="{"hit" if i == len(reqs) - 1 else ""}"><td>{E(r["at"][11:23])}</td>'
+                f'<td class="mono">{E(r["method"])} {E(r["path"])}</td><td class="num">{r["status"]}</td>'
+                f'<td class="num">{_ms(r["ms"])}</td></tr>' for i, r in enumerate(reqs))
+            out.append(f'<p class="cap">The session that got it ({who}), from the traffic log of the application:</p>'
+                       '<div class="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Request</th>'
+                       f'<th class="num">Status</th><th class="num">Time in the app</th></tr></thead><tbody>{rows}'
+                       '</tbody></table></div>')
+        elif first.get("before_in_thread"):
+            out.append('<p class="cap">What the same virtual user did just before (JMeter):</p>' + _table(
+                [("At", "num"), ("Request", ""), ("Code", "num"), ("Time", "num")],
+                [[fmt_clock(r["at_s"]), f'<span class="mono">{E(r["endpoint"])}</span>', E(r["code"]),
+                  _ms(r["elapsed_ms"])] for r in first["before_in_thread"]]
+                + [[f'<b>{fmt_clock(first["at_s"])}</b>', f'<span class="mono delta-bad">{E(first["endpoint"])}</span>',
+                    f'<b>{E(first["code"])}</b>', _ms(first["elapsed_ms"])]]))
+    if f.get("endpoints"):
+        out.append("<h4>Endpoints with server errors</h4>" + _table(
+            [("Endpoint", ""), ("Server errors", "num"), ("Share of the errors", "num"), ("Of its requests", "num"),
+             ("Codes", ""), ("From", "num"), ("To", "num")],
+            [[f'<span class="mono">{E(e["endpoint"])}</span>' + (' <span class="muted">(first)</span>' if e["first"] else ""),
+              fmt_num(e["server_errors"]), pct(e["share_of_errors"], 1), pct(e["rate"], 2),
+              f'<span class="muted">{E(", ".join(f"{c} ×{n}" for c, n in e["codes"].items()))}</span>',
+              fmt_clock(e["first_at_s"]), fmt_clock(e["last_at_s"])] for e in f["endpoints"]]))
+    bs = f.get("before_stop")
+    if bs and bs["requests"]:
+        top = ", ".join(f'{x["endpoint"]} {x["code"]} ×{x["count"]}' for x in bs["by_endpoint"][:3])
+        out.append(f'<p class="cap">In the {fmt_num(bs["seconds"])} s before the stop: {fmt_num(bs["server_errors"])} '
+                   f'server errors in {fmt_num(bs["requests"])} requests' + (f' · {E(top)}' if top else "") + "</p>")
+    app = f.get("app_log")
+    if app:
+        out.append(f'<p class="cap">Log of the application from 10 s before the first error to the stop: '
+                   f'<a href="{E(folder)}/{E(app["file"])}">{E(app["file"])}</a> '
+                   f'({_count(app["lines"], "line", "lines")})</p>')
+        if app.get("notable"):
+            out.append(f'<pre class="log">{E(chr(10).join(app["notable"]))}</pre>')
+    return "".join(out)
+
+
 def _setup(s: dict) -> str:
     st = s.get("setup") or {}
     if not st.get("requests"):
@@ -367,10 +436,11 @@ def _scenario_card(s: dict) -> str:
             f"duration {fmt_clock(s['overall'].get('duration_s') or 0)}",
             E(_count(gen["count"], "generator", "generators")) + (f" ({E(mode)})" if gen["count"] == 1 and mode else ""),
             E(_count(s["application"].get("replicas", 1), "replica", "replicas"))]
-    partial = '<p class="callout warn">The run was interrupted: these are partial results.</p>' if s.get("interrupted") else ""
+    partial = ('<p class="callout warn">The test was stopped before its end: these are partial results.</p>'
+               if s.get("interrupted") else "")
     return (f'<section class="scn v-border-{E(s["verdict"])}" id="{E(folder)}"><div class="scn-head"><div>'
             f'<h2>{title}</h2><div class="meta">{"".join(f"<span>{m}</span>" for m in meta if m)}</div></div>'
-            f'{_verdict(s["verdict"])}</div>{partial}{_why(s)}{_tiles(s)}{_links(s, folder)}{_diagnosis(s)}'
+            f'{_verdict(s["verdict"])}</div>{partial}{_why(s)}{_failure(s, folder)}{_tiles(s)}{_links(s, folder)}{_diagnosis(s)}'
             f'{_criteria(s)}{_capacity(s)}{_charts(s)}{_endpoints(s)}{_errors(s)}{_setup(s)}{_traffic_log(s)}'
             f'{_profile(s, folder)}</section>')
 

@@ -50,13 +50,16 @@ def to_table(data: bytes) -> pd.DataFrame | None:
     if not rows or bad > (1 - MIN_VALID) * (len(rows) + bad):
         return None
     df = pd.DataFrame(rows)
-    return pd.DataFrame({
+    out = pd.DataFrame({
         "ts": pd.to_datetime(df["ts_end"], utc=True, format="ISO8601").map(pd.Timestamp.timestamp),
         "method": df["method"].astype(str).str.upper(),
         "path": df["path"].astype(str).str.split("?").str[0],
         "status": pd.to_numeric(df["status"], errors="coerce"),
         "ms": pd.to_numeric(df["latency_ms"], errors="coerce"),
     }).dropna()
+    for col, key in (("client", "client_id"), ("session", "session_id")):   # optional in the format
+        out[col] = (df[key].fillna("").astype(str) if key in df else pd.Series("", index=df.index)).loc[out.index]
+    return out
 
 
 def merge(chunks: list[bytes], start: float | None, end: float | None) -> tuple[bytes, int, bool]:

@@ -15,7 +15,7 @@ class Parsing(unittest.TestCase):
     def test_table(self):
         table = traffic_log.to_table(synth.traffic_log(50))
         self.assertEqual(len(table), 50)
-        self.assertEqual(set(table.columns), {"ts", "method", "path", "status", "ms"})
+        self.assertEqual(set(table.columns), {"ts", "method", "path", "status", "ms", "client", "session"})
 
     def test_query_string_is_dropped_and_method_upper_cased(self):
         line = json.dumps({"ts_end": "2025-01-01T00:00:00.000Z", "method": "get", "path": "/a?x=1", "status": 200,

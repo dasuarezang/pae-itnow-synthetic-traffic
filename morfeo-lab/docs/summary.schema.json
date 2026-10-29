@@ -11,7 +11,44 @@
     "run_id": {"type": "string"},
     "started_at": {"type": "string"},
     "wall_clock_s": {"type": "number"},
-    "interrupted": {"type": "boolean", "description": "The run was stopped with Ctrl+C: the figures cover what ran until then."},
+    "interrupted": {"type": "boolean", "description": "The test was stopped before its end (by hand or automatically): the figures cover what ran until then."},
+    "stop": {
+      "type": ["object", "null"],
+      "description": "Who stopped the test and why; null when it ended by itself.",
+      "required": ["by", "reason", "at"],
+      "properties": {
+        "by": {"enum": ["autostop", "terminal", "grafana", "ctrl_c", "time_limit"]},
+        "reason": {"type": "string"},
+        "at": {"type": "number", "description": "Unix time of the stop request."},
+        "endpoint": {"type": ["string", "null"]},
+        "code": {"type": ["string", "null"]},
+        "window": {"type": ["object", "null"]}
+      }
+    },
+    "failure": {
+      "type": ["object", "null"],
+      "description": "Where the server started to fail; null when nothing failed and nobody stopped the test.",
+      "properties": {
+        "stop": {"type": ["object", "null"]},
+        "first": {
+          "type": ["object", "null"],
+          "required": ["at", "at_s", "endpoint", "code", "class"],
+          "properties": {
+            "at": {"type": "string"}, "at_s": {"type": "number"}, "endpoint": {"type": "string"},
+            "code": {"type": "string"}, "class": {"enum": ["server_5xx", "network", "assertion"]},
+            "message": {"type": "string"}, "elapsed_ms": {"type": "number"},
+            "before_in_thread": {"type": "array"},
+            "session": {"type": ["object", "null"]}
+          }
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {"type": "object", "required": ["endpoint", "server_errors", "codes", "first_at_s"]}
+        },
+        "before_stop": {"type": ["object", "null"]},
+        "app_log": {"type": ["object", "null"]}
+      }
+    },
     "verdict": {"enum": ["PASS", "PASS_WITH_WARNINGS", "FAIL"]},
     "scenario": {"$ref": "#/$defs/scenario"},
     "application": {

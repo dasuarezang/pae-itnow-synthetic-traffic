@@ -7,6 +7,7 @@ import json
 import re
 import tempfile
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,9 +17,11 @@ from ..cluster import ensure_lab_images
 from ..config import Target, client_properties
 from ..console import LIVE, dim, info, kv, ok, step, task, warn
 from ..deploy import app_pods, reset_data, restart_app, wait_ready
+from ..dashboard import JMETER, SERVER
 from ..errors import LabError
 from ..images import Images, generator_image
 from ..kube import Kube, render
+from ..shell import cmd_name
 from ..paths import rel
 from ..prom import Prom, app_queries
 from ..scenario import Scenario, choose_generators, compile_bundle, load_text, secret_values
@@ -26,6 +29,7 @@ from ..units import fmt_duration, parse_duration
 from .collect import collect_profile, jmeter_dashboard, log_offsets, pod_changes, redact, save_replica_logs
 from .generators import LiveStats, Roster, explain_jmeter_failure, in_parallel, wait_generators, watch
 from .outputs import finalize
+from .stop import BY_TEXT, AutoStop, StopRequest, StopServer
 
 MODEL_TEXT = {"closed": "closed model (users)", "throughput": "closed model at a fixed rate (req/s)",
               "open": "open model (arrivals/s)", "mixed": "mixed model"}
@@ -53,12 +57,14 @@ def prometheus(lab: dict, kube: Kube):
         yield prom   # outside the try: errors of the run itself must not be swallowed here
 
 
-def grafana_link(lab: dict, run_id: str, slug: str, t0: float, t1: float) -> str | None:
+def grafana_link(lab: dict, run_id: str, slug: str, t0: float, t1: float, view=SERVER) -> str | None:
+    """A Grafana view (dashboard.SERVER or dashboard.JMETER) of one scenario of a run."""
     mon = lab["monitoring"]
     if not (mon["enabled"] and mon["grafana"]):
         return None
     base = mon.get("grafana_url") or f"http://localhost:{lab['cluster']['ports']['grafana']}"
-    return (f"{base.rstrip('/')}/d/morfeo-load-tests/load-tests?orgId=1&var-run={run_id}&var-scenario={slug}"
+    uid, page, _ = view
+    return (f"{base.rstrip('/')}/d/{uid}/{page}?orgId=1&var-run={run_id}&var-scenario={slug}"
             f"&from={int(t0 * 1000)}&to={int(t1 * 1000)}")
 
 
@@ -84,8 +90,10 @@ def ensure_replicas(kube: Kube, ns: str, t: Target):
 
 def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, *, generators: int | None,
                  properties: dict[str, str], reset: bool, fresh: bool, keep_job: bool, prom: Prom | None,
-                 position: str = "", jmeter_report: bool = True, baseline: dict | None = None) -> dict:
-    """Run one (already validated) scenario and write its results."""
+                 position: str = "", jmeter_report: bool = True, baseline: dict | None = None,
+                 autostop: dict | None = None, stop_page: StopServer | None = None) -> dict:
+    """Run one (already validated) scenario and write its results. `autostop` is the configuration of the automatic
+    stop (None: off); `stop_page` the page that stops it by hand while it runs."""
     kube = Kube(lab)
     images = Images(lab, kube)
     ns_gen, ns_app = lab["namespaces"]["generators"], lab["namespaces"]["app"]
@@ -174,7 +182,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
 
     # ---- a synchronised start; with a setUp, the other generators wait for generator 0 to finish it.
     # From the first `.go` on the load may be running: whatever goes wrong from here removes the job.
-    interrupted = False
+    stop: StopRequest | None = None
     try:
         t_start = time.time()
         started_at = datetime.now(timezone.utc)
@@ -187,7 +195,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
             with task("Running the setUp of the plan on generator 0", done="setUp finished") as tk:
                 waited, tick = time.time(), 0
                 while True:
-                    finished, setup_done, _ = gens[0].poll()
+                    finished, setup_done, _, _ = gens[0].poll()
                     if setup_done or finished:
                         break
                     if tick % 5 == 4:
@@ -198,22 +206,34 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
                     tick += 1
                     tk.detail = fmt_duration(time.time() - waited)
         in_parallel(lambda g: g.touch(".go", check=True), gens[1:])
-        live = grafana_link(lab, run_id, s.slug, t_start - 60, t_start + (planned or 600) + 60) if prom else None
+        window = (t_start - 60, t_start + (planned or 600) + 60)
+        live = grafana_link(lab, run_id, s.slug, *window) if prom else None
         ok("Test running")
         if live:
             kv("Live view", live)
+            kv("JMeter view", grafana_link(lab, run_id, s.slug, *window, view=JMETER))
+        auto = AutoStop(autostop) if autostop else None
+        kv("Stop", f"Ctrl+C · {cmd_name()} stop" + (f" · {stop_page.url}" if stop_page else ""))
+        kv("Autostop", auto.describe() if auto else "off")
+        if stop_page:
+            stop_page.running(s.title)
         live_stats = LiveStats()
         try:
-            watch(kube, live_stats, job, ns_gen, gens, t_start, planned, s.plan.ramp_up, slo.get("error_rate_pct"),
-                  max_duration)
-            ok(f"Test finished ({fmt_duration(time.time() - t_start)})")
+            stop = watch(kube, live_stats, job, ns_gen, gens, t_start, planned, s.plan.ramp_up,
+                         slo.get("error_rate_pct"), max_duration, autostop=auto, stop_page=stop_page)
+            ok(f"Test {BY_TEXT.get(stop.by, 'stopped')} ({fmt_duration(time.time() - t_start)})" if stop
+               else f"Test finished ({fmt_duration(time.time() - t_start)})")
         except KeyboardInterrupt:
             LIVE.stop()
-            interrupted = True
             warn("Stopping the load; the results so far are kept. Press Ctrl+C again to abort without results.")
-            in_parallel(lambda g: g.touch(".stop"), gens)
+            stop = StopRequest("ctrl_c", "Stopped by hand with Ctrl+C in the terminal")
+            in_parallel(lambda g: g.request_stop(stop.payload()), gens)
             with task("Stopping the generators", done="Generators stopped"):
-                watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, timeout=180)
+                # no `timeout`: the stop deadline of watch() bounds the wait and keeps what the generators wrote
+                watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, stopped=stop)
+        finally:
+            if stop_page:
+                stop_page.running(None)
     except BaseException:
         LIVE.stop()
         if not keep_job:
@@ -255,7 +275,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
 
     meta = {
         "run_id": run_id, "started_at": iso(started_at.timestamp()), "wall_clock_s": round(t_end - t_start, 1),
-        "interrupted": interrupted, "scenario": scenario_info, "timeline": s.plan.timeline(1.0),
+        "interrupted": stop is not None and stop.by != "time_limit", "stop": asdict(stop) if stop else None, "scenario": scenario_info, "timeline": s.plan.timeline(1.0),
         "stages": {g.name: g.role for g in s.plan.groups},
         "labels": {"keys": s.label_keys, "methods": s.label_methods},
         "application": {"name": t.name, "description": t.data["description"], "replicas": changes["replicas"] or t.replicas,

@@ -1,6 +1,7 @@
 """`morfeo-lab run`: execute scenarios against the deployed application and collect the results."""
 from __future__ import annotations
 
+import contextlib
 import json
 import webbrowser
 from datetime import datetime
@@ -9,7 +10,7 @@ from pathlib import Path
 from .. import report, state
 from ..cluster import ensure_lab_images, tools_for
 from ..config import Target
-from ..console import dim, error, hint, kv, step, table, warn
+from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
 from ..images import Images
@@ -20,6 +21,8 @@ from ..shell import cmd_name, require_tools
 from ..units import ms, num, parse_duration, plural, slug
 from .execute import prometheus, run_scenario
 from .outputs import finalize, verdict_badge
+from .generators import GeneratorPod, in_parallel
+from .stop import BY_HAND, StopRequest, StopServer
 
 
 def expand_scenarios(refs: list[str]) -> list[Path]:
@@ -111,7 +114,7 @@ def baseline_for(lab: dict, ref: str, name: str) -> dict | None:
 
 def run(lab: dict, refs: list[str], *, target: str | None, generators: int | None, tag: str | None, reset: bool,
         fresh: bool, keep_job: bool, open_page: bool, baseline: str | None, jmeter_report: bool,
-        properties: dict[str, str]) -> int:
+        properties: dict[str, str], autostop: bool = True) -> int:
     kube, t = prepare(lab, target)
     files = expand_scenarios(refs)
     # validate everything BEFORE touching the cluster: fail fast
@@ -146,7 +149,15 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     kv("Results", rel(run_dir))
 
     summaries = []
-    with prometheus(lab, kube) as prom:
+    auto_cfg = lab["autostop"] if autostop and lab["autostop"]["enabled"] else None
+    stop_page = StopServer(int(lab["cluster"]["ports"]["stop"]))
+    if not stop_page.start():
+        warn(f"The stop page could not start (port {stop_page.port} is in use, cluster.ports.stop): "
+             f"stop the test with Ctrl+C or {cmd_name()} stop")
+        stop_page = None
+    with contextlib.ExitStack() as stack, prometheus(lab, kube) as prom:
+        if stop_page:
+            stack.callback(stop_page.close)
         if lab["monitoring"]["enabled"] and not prom:
             warn("Prometheus is not responding: the server metrics will not be recorded for this run")
         for i, (s, base) in enumerate(scenarios):
@@ -154,9 +165,10 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                 sm = run_scenario(lab, t, s, run_dir, run_id, generators=generators, properties=properties,
                                   reset=reset, fresh=fresh, keep_job=keep_job, prom=prom,
                                   position=f"{i + 1}/{n} · " if n > 1 else "", baseline=base,
-                                  jmeter_report=jmeter_report)
+                                  jmeter_report=jmeter_report, autostop=auto_cfg, stop_page=stop_page)
                 summaries.append(sm)
-                if sm.get("interrupted") and i < n - 1:
+                # a stop by hand ends the run; an automatic stop or the time limit end only their scenario
+                if (sm.get("stop") or {}).get("by") in BY_HAND and i < n - 1:
                     left = n - i - 1
                     warn("Run interrupted: " + ("the remaining scenario is skipped" if left == 1
                                                 else f"the remaining {left} scenarios are skipped"))
@@ -172,6 +184,32 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     report.write_history(lab["_results_dir"])
     print_run_summary(run_id, run_dir, summaries, open_page)
     return 1 if any(s["verdict"] in ("FAIL", "ERROR") for s in summaries) else 0
+
+
+def stop_running(lab: dict, reason: str | None = None) -> int:
+    """`morfeo-lab stop`: ask every running load generator to stop. It works from any terminal: the request goes to
+    the pods, and the `morfeo-lab run` that started the test collects and analyses the results as usual."""
+    require_tools(*tools_for(lab))
+    kube = Kube(lab)
+    kube.require_cluster()
+    ns = lab["namespaces"]["generators"]
+    found = kube.try_json("pods", "-n", ns, "-l", "app.kubernetes.io/name=morfeo-generator")
+    if found is None:
+        raise LabError("Could not list the load generators: is the cluster reachable?")
+    pods = [p for p in found.get("items", []) if p.get("status", {}).get("phase") == "Running"]
+    if not pods:
+        info("No test is running")
+        return 0
+    req = StopRequest("terminal", reason or "Stopped by hand with morfeo-lab stop")
+    gens = [GeneratorPod(kube, ns, p["metadata"]["name"], i) for i, p in enumerate(pods)]
+    in_parallel(lambda g: g.request_stop(req.payload()), gens)
+    tests = sorted({(p["metadata"].get("labels", {}).get("morfeo.io/run", "?"),
+                     p["metadata"].get("labels", {}).get("morfeo.io/scenario", "?")) for p in pods})
+    for run_id, scenario in tests:
+        ok(f"Stop requested: {scenario} (run {run_id})")
+    hint("The generators finish the requests in progress and stop; the terminal that runs the test collects and "
+         "analyses the results as usual")
+    return 0
 
 
 def new_run_dir(lab: dict, tag: str | None) -> tuple[str, Path]:

@@ -19,42 +19,78 @@ def documents(text: str) -> list[dict]:
     return [d for d in yaml.safe_load_all(text) if d]
 
 
+def panels_of(dash: dict) -> list[dict]:
+    """Every panel that is not a row, the ones inside collapsed rows included."""
+    out = []
+    for p in dash["panels"]:
+        out.extend(p.get("panels", []) if p["type"] == "row" else [p])
+    return out
+
+
+def queries_of(dash: dict, *metrics: str) -> list[tuple[str, str]]:
+    return [(p.get("title", ""), t["expr"]) for p in panels_of(dash) for t in p.get("targets", [])
+            if any(m in t["expr"] for m in metrics)]
+
+
 class Dashboard(unittest.TestCase):
     def setUp(self):
-        self.dash = json.loads(dashboard.render_all(LAB)["load-tests.json"])
-        self.panels = [p for p in self.dash["panels"] if p["type"] != "row"]
+        files = dashboard.render_all(LAB)
+        self.server = json.loads(files["load-tests.json"])
+        self.jmeter = json.loads(files["injected-load.json"])
+        self.both = (self.server, self.jmeter)
 
-    def test_is_valid_json_with_a_stable_identity(self):
-        self.assertEqual(self.dash["uid"], "morfeo-load-tests")
-        self.assertGreater(len(self.panels), 10)
+    def test_two_views_with_stable_identities(self):
+        self.assertEqual(self.server["uid"], "morfeo-load-tests")   # the run's "Live view" links point here
+        self.assertEqual(self.jmeter["uid"], "morfeo-jmeter")
+        for d in self.both:
+            self.assertGreater(len(panels_of(d)), 10)
 
     def test_panel_ids_are_unique_and_no_panel_is_wider_than_the_grid(self):
-        ids = [p["id"] for p in self.dash["panels"]]
-        self.assertEqual(len(ids), len(set(ids)))
-        for p in self.panels:
-            self.assertLessEqual(p["gridPos"]["x"] + p["gridPos"]["w"], 24, p["title"])
+        for d in self.both:
+            ids = [p["id"] for p in d["panels"]] + [q["id"] for p in d["panels"] for q in p.get("panels", [])]
+            self.assertEqual(len(ids), len(set(ids)))
+            for p in panels_of(d):
+                self.assertLessEqual(p["gridPos"]["x"] + p["gridPos"]["w"], 24, p.get("title"))
+
+    def test_both_views_have_the_stop_button_and_link_to_each_other(self):
+        for d in self.both:
+            buttons = [p for p in panels_of(d) if p["type"] == "text" and "/stop" in p["options"]["content"]]
+            self.assertEqual(len(buttons), 1, d["title"])
+            links = {link["title"]: link for link in d["links"]}
+            self.assertIn("Stop the test", links)
+            tabs = [link for link in d["links"] if link["url"] in ("/d/morfeo-load-tests/load-tests",
+                                                                    "/d/morfeo-jmeter/injected-load")]
+            self.assertEqual(len(tabs), 2, d["title"])
+            for tab in tabs:   # the selected run and the time range travel with the tab
+                self.assertTrue(tab["includeVars"] and tab["keepTime"])
+                self.assertFalse(tab["targetBlank"])
+        self.assertIn("(you are here)", self.server["links"][0]["title"])
+        self.assertIn("(you are here)", self.jmeter["links"][1]["title"])
 
     def test_every_request_query_looks_only_at_the_load_stage(self):
-        queries = [t["expr"] for p in self.panels for t in p.get("targets", []) if "morfeo_requests_total" in t["expr"]
-                   or "morfeo_response_time_seconds" in t["expr"]]
-        self.assertTrue(queries)
-        for q in queries:
-            self.assertIn('stage="main"', q)
+        for title, q in queries_of(self.server, "morfeo_requests_total", "morfeo_response_time_seconds"):
+            self.assertIn('stage="main"', q, title)
+        for title, q in queries_of(self.jmeter, "morfeo_requests_total", "morfeo_response_time_seconds"):
+            if "setUp" not in title:   # the JMeter view also shows what the setUp sends, apart
+                self.assertIn('stage="main"', q, title)
 
-    def test_it_points_at_the_namespaces_of_the_configuration(self):
-        text = json.dumps(self.dash)
-        self.assertIn(NS["app"], text)
-        self.assertIn(NS["generators"], text)
+    def test_the_server_view_shows_the_server_and_the_jmeter_view_the_generators(self):
+        self.assertTrue(queries_of(self.server, "tomcat_threadpool", "hikari_", "jvm_memory_used_bytes",
+                                   "pg_stat_database_xact_commit"))
+        self.assertFalse(queries_of(self.server, NS["generators"]))
+        self.assertTrue(queries_of(self.jmeter, "morfeo_planned_users", "morfeo_connect_time_seconds_sum"))
+        self.assertIn(NS["app"], json.dumps(self.server))
+        self.assertIn(NS["generators"], json.dumps(self.jmeter))
 
     def test_config_map(self):
         files = dashboard.render_all(LAB)
         cm = json.loads(dashboard.config_map(LAB, files))
         self.assertEqual(cm["kind"], "ConfigMap")
         self.assertEqual(cm["metadata"]["namespace"], NS["monitoring"])
-        self.assertEqual(set(cm["data"]), set(files))
+        self.assertEqual(set(cm["data"]), {"load-tests.json", "injected-load.json"})
 
     def test_generator_limits_come_from_the_configuration(self):
-        text = json.dumps(dashboard.build(NS["app"], NS["generators"], "http://p", parse_cpu("4"), parse_memory("3Gi")))
+        text = json.dumps(dashboard.build_jmeter(NS["generators"], "http://p", parse_cpu("4"), parse_memory("3Gi")))
         self.assertIn(str(3 * 2**30), text)
 
 
