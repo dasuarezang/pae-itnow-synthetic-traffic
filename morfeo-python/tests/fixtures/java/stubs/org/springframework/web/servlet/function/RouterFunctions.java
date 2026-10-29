@@ -30,6 +30,8 @@ public abstract class RouterFunctions {
     Builder OPTIONS(HandlerFunction<ServerResponse> handler);
     Builder path(String pattern, Consumer<Builder> builderConsumer);
     Builder nest(RequestPredicate predicate, Consumer<Builder> builderConsumer);
+    Builder route(RequestPredicate predicate, HandlerFunction<ServerResponse> handlerFunction);
+    Builder add(RouterFunction<ServerResponse> routerFunction);
     RouterFunction<ServerResponse> build();
   }
 }

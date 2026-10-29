@@ -247,3 +247,62 @@ def test_a_corrupt_operand_loses_only_its_method(jars: Any, tmp_path: Any) -> No
 def test_a_bound_method_reference_keeps_the_route(fn2: dict[str, Any]) -> None:
     # h::hello compiles to Objects.requireNonNull(h): that call must not take the route's text
     assert {"GET /bound", "GET /grp/{id}", "GET /grp"} <= set(by_id(fn2))
+
+
+# ---------------------------------------------------------------- cuarta revisión: caché, presupuesto y predicados
+@pytest.fixture(scope="module")
+def fn3(jars: Any) -> dict[str, Any]:
+    return scan_jar(jars.regress_fn3)
+
+
+def test_a_helper_mounted_from_deep_groups_keeps_its_routes_everywhere(fn3: dict[str, Any]) -> None:
+    # Deep is scanned before Shallow and mounts Shared.h() two groups down: its result must not be cached cut short
+    ids = set(by_id(fn3))
+    assert {"GET /p/q/h/i/j", "GET /z/h/i/j"} <= ids
+
+
+def test_person_router_nest_with_accept_keeps_the_outer_path(fn3: dict[str, Any]) -> None:
+    ids = by_id(fn3)
+    assert {"GET /person/{id}", "GET /person", "POST /person"} <= set(ids)
+    assert "GET /{id}" not in ids and "POST /" not in ids
+    assert ids["GET /person"]["source"]["method"] == "list"
+
+
+def test_builder_route_and_method_predicates(fn3: dict[str, Any]) -> None:
+    assert {"GET /br", "POST /br2", "GET /mp"} <= set(by_id(fn3))
+
+
+def test_a_route_without_a_method_is_reported_not_invented(fn3: dict[str, Any]) -> None:
+    ids = set(by_id(fn3))
+    assert not {i for i in ids if i.endswith("/any")}
+    assert any("ruta funcional /any sin un método HTTP concreto" in w for w in fn3["warnings"])
+
+
+def test_a_cast_or_a_string_receiver_is_not_a_route(fn3: dict[str, Any]) -> None:
+    ids = set(by_id(fn3))
+    assert "GET /lf" in ids and "GET /abc" not in ids
+
+
+def test_fourth_review_routes_are_exactly_these(fn3: dict[str, Any]) -> None:
+    assert set(by_id(fn3)) == {"GET /p/q/h/i/j", "GET /z/h/i/j", "GET /person/{id}", "GET /person", "POST /person",
+                               "GET /br", "POST /br2", "GET /mp", "GET /lf"}
+
+
+def test_many_methods_that_mount_thousands_of_routes_stop_at_the_jar_budget(jars: Any, monkeypatch: Any) -> None:
+    # eight @Bean with 3^9 routes each: 10000 per method would still be 80000; the jar stops at 50000, quickly
+    from morfeo.jar_scanner.functional import FunctionalScanner
+    found: list[int] = []
+    endpoints = FunctionalScanner.endpoints
+    monkeypatch.setattr(FunctionalScanner, "endpoints", lambda self: found.append(len(r := endpoints(self))) or r)
+    doc = _scan_within(jars.regress_flood, 60)
+    assert any("el jar declara más de 50000 rutas funcionales" in w for w in doc["warnings"])
+    assert found == [50_000]
+
+
+def test_a_class_with_bytes_that_are_not_utf8_is_a_class_format_error() -> None:
+    import struct
+    from morfeo.jar_scanner.classfile import ClassFormatError, parse_class
+
+    data = (b"\xca\xfe\xba\xbe" + struct.pack(">HHH", 0, 65, 2) + b"\x01" + struct.pack(">H", 2) + b"\xff\xfe")
+    with pytest.raises(ClassFormatError):
+        parse_class(data)
