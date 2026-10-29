@@ -59,3 +59,50 @@ el mensaje de d58d2db.
   Un `git pull --rebase` normal con commits locales lo aplanaría y reescribiría
   los commits de python-pandas. Usad `git pull --rebase=merges` o `git pull`
   sin rebase.
+
+## [P-002] 2026-10-29 · Botón rojo en el laboratorio (rama boton-rojo)
+
+- **Para:** Java y lab
+- **Responde a:** — (feedback de la presentación)
+- **Estado:** hecha, pendiente de merge
+- **Commits:** 3bc8970, 0a8b7aa, 9092db6, 28660ce (rama `boton-rojo`)
+
+Una prueba del lab se puede parar a mano (Ctrl+C, `morfeo-lab stop` desde otra terminal o el botón "Stop the test"
+de Grafana) y se para sola si más del 1 % de las peticiones de 10 s son errores de servidor, con un mínimo de 3
+(`run --no-autostop` lo quita). Grafana marca el primer error y la parada, y el informe tiene una sección "Where it
+failed" con el primer error, la sesión del cliente, los endpoints con errores y el log de la app alrededor del fallo.
+
+Probado en kind en el PC de Jan, los cinco pasos de `morfeo-lab/docs/INTEGRACION-BOTON-ROJO.md` bien (parada
+automática 8,8 s después del primer 503). Tests del lab: 194, OK (skipped=8).
+
+Os afecta: al quitar PostgreSQL en kind hay que reiniciar la app (la base vuelve vacía y las tablas las crea la app
+al arrancar). Lo dice la guía. No cambia nada del backend ni de `trafico.json`.
+
+## [P-003] 2026-10-29 · El escáner lee Spring Boot completo, Jakarta REST (Quarkus, Jersey) y Micronaut
+
+- **Para:** Java y lab
+- **Responde a:** — (feedback de la presentación, punto "Analyzer")
+- **Estado:** hecha, pendiente de merge; **necesita visto bueno** por un cambio en `contracts.md`
+- **Commits:** d0925b9, 5b763cc, c472eb2 (rama `analyzer-spring`)
+
+`morfeo scan` encuentra ahora los endpoints de aplicaciones que no son bank-api: Spring Boot con rutas funcionales
+(`RouterFunction`, MVC y WebFlux), Spring Data REST y controladores en otros módulos; Jakarta REST (Quarkus, Jersey,
+Dropwizard…); y Micronaut. Los clientes HTTP declarativos no cuentan como endpoints. Comprobado con nueve
+aplicaciones de prueba contra la lista que da cada framework: 119 de 119 (antes 32). Con bank-api no cambia nada
+salvo un aviso de Actuator.
+
+Cambio de contrato, aditivo: en `morfeo-python/docs/contracts.md` el campo `framework` de `endpoints.json` admite
+también `jaxrs` y `micronaut`. Nada del proyecto lee ese campo. Hace falta vuestro visto bueno antes del merge.
+
+Para repetir la comparación: `morfeo-python/scanner-samples/comprobar.sh` (o `.ps1`), con JDK 21 y Maven.
+
+## [P-004] 2026-10-29 · Registro de trabajo e informes técnicos
+
+- **Para:** Java y lab
+- **Responde a:** —
+- **Estado:** informativa
+- **Commits:** f02977f, 9f36845 y el de esta entrada (`main`)
+
+Lo que hacen las instancias de Claude del equipo Python queda en `docs/REGISTRO-CLAUDE.md` (estado de las ramas, qué
+cambia, pruebas y pendiente). Norma de Jan: cada cambio lleva un informe técnico como Artifact de claude.ai, enlazado
+en ese registro. Los Artifacts son privados de quien los publica: pedid acceso si no podéis abrirlos.
