@@ -63,8 +63,8 @@ def deploy(lab: dict, kube: Kube, image_ref: str) -> bool:
 
 def mapped(docker_port: str) -> bool:
     """A kind cluster created before the button existed does not publish its port (`docker port` of the
-    control-plane node says it)."""
-    return f"{NODE_PORT}/tcp" in docker_port
+    control-plane node says it), and one created before 1.2.0 was final published it for the whole network."""
+    return f"{NODE_PORT}/tcp -> 127.0.0.1:" in docker_port
 
 
 # ------------------------------------------------------------------ the run that follows a test
