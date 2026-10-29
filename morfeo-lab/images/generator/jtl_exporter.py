@@ -23,8 +23,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TRANSACTION = "Number of samples in transaction"
-FAILURES = ("server_5xx", "network", "assertion")   # server errors: what stops a test by itself   # responseMessage of a Transaction Controller sample
+TRANSACTION = "Number of samples in transaction"   # responseMessage of a Transaction Controller sample
+FAILURES = ("server_5xx", "network", "assertion")   # server errors: what stops a test by itself
 STALE_S = 30.0   # seconds without samples after which a JMeter process counts as finished (longer than a think time)
 BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
 THREAD_NAME = re.compile(r"^(.*) \d+-\d+$")   # JMeter names a thread '<thread group name> <group>-<thread>'
