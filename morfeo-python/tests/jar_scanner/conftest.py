@@ -64,6 +64,10 @@ class Jars:
     javalin: Path
     extra: Path  # rutas funcionales, Spring Data REST, un módulo en BOOT-INF/lib y una librería de terceros
     extra_flux: Path  # lo mismo como aplicación WebFlux (spring-webflux sin spring-webmvc)
+    jaxrs: Path  # Jakarta REST (estilo Jersey/Dropwizard), jar plano
+    quarkus: Path  # uber-jar de Quarkus: Main-Class del framework, clases generadas y recursos del framework
+    quarkus_fast: Path  # quarkus-app/quarkus-run.jar con la aplicación en quarkus-app/app/
+    micronaut: Path  # Micronaut, jar plano con application.yml
 
 
 @pytest.fixture(scope="session")
@@ -119,6 +123,21 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
     war_entries["WEB-INF/lib/stubs.jar"] = stubs_jar.read_bytes()
     javalin_entries = _tree(javalin_classes, "") | _tree(stubs, "")
     javalin_entries["META-INF/MANIFEST.MF"] = _manifest(Main_Class="com.example.shop.ShopApp")
+    rs = _javac(tmp / "rs", _sources(FIXTURES / "rsapp"), "-parameters", "-g", classpath=stubs)
+    rs_entries = _tree(rs, "") | {"META-INF/MANIFEST.MF": _manifest(Main_Class="com.example.rs.Main")}
+    quarkus_classes = _javac(tmp / "quarkus", _sources(FIXTURES / "quarkusapp"), "-parameters", "-g", classpath=stubs)
+    quarkus_props = (resources / "quarkus" / "application.properties").read_bytes()
+    quarkus_entries = _tree(quarkus_classes, "") | _tree(stubs, "") | {
+        "application.properties": quarkus_props,
+        "META-INF/MANIFEST.MF": _manifest(Main_Class="io.quarkus.runner.GeneratedMain")}
+    fast = tmp / "quarkus-app"
+    (fast / "app").mkdir(parents=True)
+    app_only = {k: v for k, v in _tree(quarkus_classes, "").items() if k.startswith("org/acme/")}
+    _zip(fast / "app" / "bank-1.0.jar", app_only | {"application.properties": quarkus_props})
+    _zip(fast / "quarkus-run.jar", {"META-INF/MANIFEST.MF": _manifest(Main_Class="io.quarkus.bootstrap.runner.QuarkusEntryPoint")})
+    mn = _javac(tmp / "mn", _sources(FIXTURES / "micronautapp"), "-parameters", "-g", classpath=stubs)
+    mn_entries = _tree(mn, "") | {"application.yml": (resources / "micronaut" / "application.yml").read_bytes(),
+                                  "META-INF/MANIFEST.MF": _manifest(Main_Class="com.example.mn.Application")}
     return Jars(
         stubs_classes=stubs,
         spring_classes=variants["full"],
@@ -131,4 +150,8 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
         javalin=_zip(tmp / "shop.jar", javalin_entries),
         extra=extra("extra.jar", "spring-webmvc-6.2.1.jar"),
         extra_flux=extra("extra-flux.jar", "spring-webflux-6.2.1.jar"),
+        jaxrs=_zip(tmp / "shop-rs.jar", rs_entries),
+        quarkus=_zip(tmp / "bank-runner.jar", quarkus_entries),
+        quarkus_fast=fast / "quarkus-run.jar",
+        micronaut=_zip(tmp / "cards-mn.jar", mn_entries),
     )
