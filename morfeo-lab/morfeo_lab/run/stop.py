@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html
 import json
+import socket
 import threading
 import time
 from collections import deque
@@ -28,6 +29,7 @@ from ..units import num, parse_duration
 BY_TEXT = {"autostop": "stopped automatically", "terminal": "stopped with morfeo-lab stop",
            "grafana": "stopped from the stop page (Grafana)", "ctrl_c": "stopped with Ctrl+C",
            "time_limit": "stopped at the lab time limit"}
+BY_HAND = ("ctrl_c", "terminal", "grafana")   # a person stopped it: the rest of the run is skipped too
 
 
 @dataclass
@@ -113,6 +115,17 @@ button:hover {{ background: #a91f1f; }}
 </style></head><body><main>{body}</main></body></html>"""
 
 
+class _OwnPortServer(ThreadingHTTPServer):
+    """A port in use must fail the bind. On Windows SO_REUSEADDR lets a second socket take a port that is in use, so
+    there the port is taken exclusively instead; elsewhere SO_REUSEADDR only allows reusing it right after a run."""
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class StopServer:
     """http://localhost:<port>/stop while `morfeo-lab run` runs: GET shows what is running and a button, POST asks for
     the stop. It listens on 127.0.0.1 only. GET never stops anything, so a link preview cannot stop a test, and a POST
@@ -148,11 +161,16 @@ class StopServer:
                 if not self.path.startswith("/stop"):
                     self._send(404, b"not found", "text/plain")
                     return
+                # read the form before any answer: closing the connection with the body unread resets it on
+                # Windows, and the browser would show a connection error instead of the answer
+                try:
+                    length = max(0, min(int(self.headers.get("Content-Length") or 0), 4096))
+                except ValueError:
+                    length = 0
+                form = self.rfile.read(length).decode(errors="replace")
                 if not server.same_origin(self.headers.get("Origin"), self.headers.get("Sec-Fetch-Site")):
                     self._send(403, b"the stop request must come from the stop page itself", "text/plain")
                     return
-                length = int(self.headers.get("Content-Length") or 0)
-                form = self.rfile.read(min(length, 4096)).decode(errors="replace")
                 if "confirm=1" not in form:
                     self._send(400, b"missing confirm=1", "text/plain")
                     return
@@ -171,7 +189,7 @@ class StopServer:
                 pass
 
         try:
-            self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+            self.httpd = _OwnPortServer(("127.0.0.1", self.port), Handler)
         except OSError:
             return False
         self.httpd.daemon_threads = True

@@ -275,7 +275,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
 
     meta = {
         "run_id": run_id, "started_at": iso(started_at.timestamp()), "wall_clock_s": round(t_end - t_start, 1),
-        "interrupted": stop is not None, "stop": asdict(stop) if stop else None, "scenario": scenario_info, "timeline": s.plan.timeline(1.0),
+        "interrupted": stop is not None and stop.by != "time_limit", "stop": asdict(stop) if stop else None, "scenario": scenario_info, "timeline": s.plan.timeline(1.0),
         "stages": {g.name: g.role for g in s.plan.groups},
         "labels": {"keys": s.label_keys, "methods": s.label_methods},
         "application": {"name": t.name, "description": t.data["description"], "replicas": changes["replicas"] or t.replicas,

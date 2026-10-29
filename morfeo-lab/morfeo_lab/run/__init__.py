@@ -22,7 +22,7 @@ from ..units import ms, num, parse_duration, plural, slug
 from .execute import prometheus, run_scenario
 from .outputs import finalize, verdict_badge
 from .generators import GeneratorPod, in_parallel
-from .stop import StopRequest, StopServer
+from .stop import BY_HAND, StopRequest, StopServer
 
 
 def expand_scenarios(refs: list[str]) -> list[Path]:
@@ -167,8 +167,8 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                                   position=f"{i + 1}/{n} · " if n > 1 else "", baseline=base,
                                   jmeter_report=jmeter_report, autostop=auto_cfg, stop_page=stop_page)
                 summaries.append(sm)
-                # a stop by hand ends the run; an automatic stop ends only its scenario
-                if sm.get("interrupted") and (sm.get("stop") or {}).get("by") != "autostop" and i < n - 1:
+                # a stop by hand ends the run; an automatic stop or the time limit end only their scenario
+                if (sm.get("stop") or {}).get("by") in BY_HAND and i < n - 1:
                     left = n - i - 1
                     warn("Run interrupted: " + ("the remaining scenario is skipped" if left == 1
                                                 else f"the remaining {left} scenarios are skipped"))
