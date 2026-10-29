@@ -17,7 +17,7 @@ dentro, ficheros tocados, pruebas y límites. El enlace va en la entrada de este
 | Cambio | Informe | Quién |
 |---|---|---|
 | Botón rojo (`boton-rojo`) | [Botón rojo por dentro](https://claude.ai/artifact/Vg8RxydZUNVbCr5ZdC3K2Y) | Instancia de Jan |
-| Analyzer con cualquier Spring Boot (`analyzer-spring`) | Pendiente | Instancia que hizo la rama |
+| Analyzer multi-framework (`analyzer-spring`) | [Analyzer multi-framework por dentro](https://claude.ai/artifact/FDerj2wd3DVqWhfc62qKsx) | Instancia de Pau |
 
 Los Artifacts son privados de quien los publica: compartidlos desde su menú Share para que el equipo los abra.
 
@@ -26,11 +26,48 @@ Los Artifacts son privados de quien los publica: compartidlos desde su menú Sha
 | Rama | Qué es | Estado |
 |---|---|---|
 | `main` | Igual que `CodigoLimpio` (b398e59, Jan, 27 Oct). Base de las ramas nuevas. | Al día |
-| `boton-rojo` | Parar una prueba y ver dónde empieza a fallar el servidor (morfeo-lab). Commits 3bc8970, 0a8b7aa y 9092db6. | Probada en kind, sin merge |
-| `analyzer-spring` | El escáner encuentra los endpoints de cualquier app Spring Boot, más seis apps de prueba. Commits d0925b9 y 5b763cc. | Probada, sin merge |
+| `boton-rojo` | Parar una prueba y ver dónde empieza a fallar el servidor (morfeo-lab). Commits 3bc8970, 0a8b7aa, 9092db6 y 28660ce. | Probada en kind, sin merge |
+| `analyzer-spring` | El escáner lee Spring Boot (anotado, funcional, Data REST), Jakarta REST (Quarkus, Jersey) y Micronaut; nueve apps de prueba. Commits d0925b9, 5b763cc y c472eb2. | Probada, sin merge |
 
 Los commits de Claude para el equipo Python van a nombre de Pau Rozenkiewicz. Ningún merge a `main` sin el visto
 bueno de una persona.
+
+## 29 Oct 2026: Analyzer con Jakarta REST (Quarkus, Jersey) y Micronaut
+
+Instancia de Pau. Rama `analyzer-spring`, commit c472eb2. Se pidió: que el escáner lea más frameworks además de
+Spring Boot y Javalin. Informe técnico: [Analyzer multi-framework por dentro](https://claude.ai/artifact/FDerj2wd3DVqWhfc62qKsx).
+
+### Qué cambia
+
+- `jaxrs.py`: Jakarta REST (`jakarta.ws.rs` y `javax.ws.rs`), que cubre Quarkus, Jersey, Dropwizard, RESTEasy,
+  Helidon MP y los servidores Jakarta EE. `@Path` en clase o interfaz, métodos HTTP propios con `@HttpMethod`,
+  localizadores de subrecursos, todos los tipos de parámetro y los de Quarkus REST. Prefijo `@ApplicationPath`,
+  `quarkus.rest.path` y `quarkus.http.root-path`.
+- `micronaut.py`: `@Controller`, `@Get`…, plantillas `{?max,offset}`, parámetros con y sin anotar,
+  `micronaut.server.context-path`.
+- Clientes HTTP declarativos (`@RegisterRestClient`, interfaces `@Path` sin implementación, `@Client`) no son
+  endpoints: salen en un aviso.
+- Quarkus: uber-jar (los paquetes de la aplicación se buscan por sus anotaciones) y `quarkus-run.jar`.
+- `docs/contracts.md`: el campo `framework` admite también `jaxrs` y `micronaut`. Es un cambio de contrato: necesita
+  visto bueno antes del merge. Ningún otro módulo lee ese campo.
+- `spring-samples/` pasa a `scanner-samples/`, con Jersey 3.1, Quarkus 3.15 y Micronaut 4.6.
+
+### Pruebas
+
+| Aplicación | Lista real sacada de | Encontrados |
+|---|---|---:|
+| Seis apps Spring Boot | Rutas registradas en Spring | 88 de 88 |
+| Jersey 3.1 | Modelo de recursos de Jersey | 15 de 15 |
+| Quarkus 3.15 (uber-jar) | OpenAPI generado al compilar | 7 de 7 |
+| Micronaut 4.6 | Router de Micronaut | 9 de 9 |
+| **Total** | | **119 de 119** (antes 32) |
+
+Tests de Python: 169 pasan (14 nuevos en esta entrega), 6 saltados. bank-api da los mismos ficheros que en `main`.
+
+### También en `boton-rojo` (28660ce)
+
+Cerrado el pendiente de la integración: la página de parada responde 403 a un POST que viene de otra web (cabecera
+`Origin` distinta de `http://localhost:<puerto>`, o `Sec-Fetch-Site: cross-site`). Tests del lab: 194, OK (skipped=8).
 
 ## 29 Oct 2026: Integración del botón rojo en kind
 
@@ -59,9 +96,8 @@ Detalle, ejecuciones y captura de Grafana: sección "Resultado de la integració
 ### Pendiente
 
 - Merge de `boton-rojo` a `main`, con visto bueno.
-- Página de parada sin token: un POST desde otra web abierta en el PC pararía una prueba local. Riesgo bajo; se
-  cierra comprobando `Origin`.
-- Informe técnico de `analyzer-spring` (norma de arriba).
+- ~~Página de parada sin token~~: cerrado en 28660ce (comprueba `Origin`).
+- ~~Informe técnico de `analyzer-spring`~~: publicado (tabla de la norma).
 
 ## 29 Oct 2026: Analyzer con cualquier aplicación Spring Boot
 
@@ -145,10 +181,10 @@ lab). La guía para quien tiene el lab instalado es `morfeo-lab/docs/INTEGRACION
 | Tema | Qué falta | Prioridad |
 |---|---|---|
 | Botón rojo en clúster | Hecho el 29 Oct: pasos 1 a 5 bien, subido a `boton-rojo` (9092db6). Falta el merge. | Hecho |
-| Informes técnicos | Uno por cambio, como Artifact (ver la norma arriba). Falta el de `analyzer-spring`. | Obligatorio |
+| Informes técnicos | Uno por cambio, como Artifact (ver la norma arriba). Al día. | Hecho |
 | Entorno Linux | Guía para Linux y prueba completa. El lanzador `morfeo-lab/morfeo-lab` no tiene permiso de ejecución en git. | Obligatorio |
 | Validación con volumen real | El proyecto pide 10.000 sesiones reales o más; el log de 24 h tiene 5.521. | Obligatorio |
 | Cuellos de botella | Probar el modo `steps` en el lab hasta la saturación y comprobar el diagnóstico. | Importante |
 | Destino PRE | Preguntar a ITnow por su PRE (logs, métricas, permisos) antes de diseñar. | Importante |
-| Merge de ramas | Revisar y unir `boton-rojo` y `analyzer-spring` a `main`, con visto bueno. | Decisión del equipo |
+| Merge de ramas | Revisar y unir `boton-rojo` y `analyzer-spring` a `main`, con visto bueno (el segundo cambia `contracts.md`). | Decisión del equipo |
 | IA (opcional) | Script que pasa `summary.json` a un modelo grande y devuelve el análisis. | Deseable |
