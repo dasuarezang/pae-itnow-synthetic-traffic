@@ -1,0 +1,3 @@
+DUMP annotated {GET [/transfers/{id}]}
+DUMP annotated {POST [/transfers]}
+DUMP annotated {GET [/ping]}

@@ -1,0 +1,10 @@
+DUMP rest Secret path=/secrets exported=false collection=[GET, HEAD, OPTIONS, POST] item=[DELETE, GET, HEAD, OPTIONS, PATCH, PUT]
+DUMP rest Book path=/books exported=true collection=[GET, HEAD, OPTIONS, POST] item=[DELETE, GET, HEAD, OPTIONS, PATCH, PUT]
+DUMP rest Category path=/categories exported=true collection=[GET, HEAD, OPTIONS, POST] item=[DELETE, GET, HEAD, OPTIONS, PATCH, PUT]
+DUMP rest Address path=/addresses exported=true collection=[GET, HEAD, OPTIONS, POST] item=[DELETE, GET, HEAD, OPTIONS, PATCH, PUT]
+DUMP rest Person path=/people exported=true collection=[GET, HEAD, OPTIONS, POST] item=[DELETE, GET, HEAD, OPTIONS, PATCH, PUT]
+DUMP rest-search /people/search/findByLastName exported=true params=[name]
+DUMP rest-search /people/search/first exported=true params=[first]
+DUMP rest Child path=/children exported=true collection=[GET, HEAD, OPTIONS, POST] item=[DELETE, GET, HEAD, OPTIONS, PATCH, PUT]
+DUMP rest Note path=/memo exported=true collection=[GET, HEAD, OPTIONS, POST] item=[GET, HEAD, OPTIONS, PATCH, PUT]
+DUMP rest-base /api

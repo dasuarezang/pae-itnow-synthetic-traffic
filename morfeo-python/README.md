@@ -167,6 +167,9 @@ Spring al arrancar:
 | Controlador en otro módulo del proyecto | 3 | 1 | 3 |
 | **Total** | **88** | **32** | **88** |
 
+Las aplicaciones y el script que repite la comparación están en
+[spring-samples/](spring-samples/README.md).
+
 Lo que no lee: rutas montadas en tiempo de ejecución (concatenaciones o
 variables), los recursos de asociación de Spring Data REST
 (`/people/{id}/address`) y controladores Kotlin (no probados).
