@@ -140,8 +140,8 @@ def _erased_parameters(m: MemberInfo, bindings: dict[str, JavaType]) -> tuple[st
 def _erasure(t: JavaType) -> str | None:
     if t.kind in ("class", "primitive"):
         return t.name
-    if t.kind == "array" and t.component() is not None:
-        inner = _erasure(t.component())
+    if t.kind == "array" and t.component is not None:
+        inner = _erasure(t.component)
         return inner + "[]" if inner is not None else None
     return None
 
@@ -149,5 +149,4 @@ def _erasure(t: JavaType) -> str | None:
 def _same_parameters(a: tuple[str | None, ...] | None, b: tuple[str | None, ...] | None) -> bool:
     if a is None or b is None:   # firma ilegible: como antes, basta con el nombre
         return True
-    return len(a) == len(b) and all(x is None or y is None or x == y or "java.lang.Object" in (x, y)
-                                    for x, y in zip(a, b))
+    return len(a) == len(b) and all(x is None or y is None or x == y for x, y in zip(a, b))

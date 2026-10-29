@@ -91,6 +91,7 @@ for _simple, _where in (("RestPath", "path"), ("RestQuery", "query"), ("RestHead
                         ("RestCookie", "cookie"), ("RestForm", "form"), ("PartType", None)):
     PARAMS[_REST + _simple] = _where
 _MATRIX = _names("MatrixParam") | {_REST + "RestMatrix"}
+PARAMS["org.glassfish.jersey.media.multipart.FormDataParam"] = "form"   # subida de ficheros con Jersey
 # Anotaciones de parámetro que inyectan algo que no viene del cuerpo. Las demás (documentación OpenAPI o Swagger,
 # @Nonnull, validación…) no cambian que el parámetro sin anotar de @PathParam y compañía sea el cuerpo.
 NOT_BODY = {"io.dropwizard.auth.Auth", "io.quarkus.security.identity.SecurityIdentity",

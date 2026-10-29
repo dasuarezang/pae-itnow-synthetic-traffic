@@ -179,10 +179,10 @@ de rutas que da el propio framework:
 | Web MVC funcional (con `nest(accept(...))`, rutas de otro método y `or`) | 13 | 0 | 13 |
 | Spring Data REST (6 repositorios, uno oculto, búsquedas) | 38 | 0 | 38 |
 | Controlador en otro módulo del proyecto | 3 | 1 | 3 |
-| Jersey 3.1 (Jakarta REST) | 15 | 0 | 15 |
+| Jersey 3.1 (Jakarta REST, con parámetros array) | 17 | 0 | 17 |
 | Quarkus 3.15 (Quarkus REST, uber-jar) | 7 | 0 | 7 |
-| Micronaut 4.6 | 9 | 0 | 9 |
-| **Total** | **126** | **32** | **126** |
+| Micronaut 4.6 (con un parámetro array) | 10 | 0 | 10 |
+| **Total** | **129** | **32** | **129** |
 
 Las aplicaciones y el script que repite la comparación están en
 [scanner-samples/](scanner-samples/README.md).
