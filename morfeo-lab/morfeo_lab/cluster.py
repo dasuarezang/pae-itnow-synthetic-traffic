@@ -97,8 +97,8 @@ def up(lab: dict):
         if kube.cluster_exists():
             ok(f"Cluster '{kube.cluster}' is running")
             if not killswitch.mapped(out(["docker", "port", f"{kube.cluster}-control-plane"], check=False)):
-                warn(f"This cluster was created before the emergency button: its page is not published on "
-                     f"localhost:{c['ports']['kill']}. Recreate the lab to get it ({cmd_name()} down --destroy, then "
+                warn(f"This cluster was created before the emergency button as it is now: its page is not published "
+                     f"on localhost:{c['ports']['kill']} only. Recreate the lab to get it ({cmd_name()} down --destroy, then "
                      f"{cmd_name()} up); meanwhile {cmd_name()} kill does the same from a terminal.")
         else:
             _create_kind(kube, c)

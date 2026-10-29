@@ -215,7 +215,8 @@ class Deployed(unittest.TestCase):
         stack = kube.render("monitoring/stack.yaml.j2", ns=NS, mon=LAB["monitoring"], pools=True, persistent=False,
                             dashboards_hash="x", config_hash="y")
         self.assertIn(f"{NS['app']}, {NS['generators']}, {NS['monitoring']}", stack)
-        self.assertTrue(killswitch.mapped("30072/tcp -> 0.0.0.0:7072\n"))
+        self.assertTrue(killswitch.mapped("30072/tcp -> 127.0.0.1:7072\n"))
+        self.assertFalse(killswitch.mapped("30072/tcp -> 0.0.0.0:7072\n"))   # open to the network: recreate
         self.assertFalse(killswitch.mapped("30300/tcp -> 0.0.0.0:3000\n"))
 
 
