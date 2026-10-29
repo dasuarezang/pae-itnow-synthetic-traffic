@@ -29,6 +29,15 @@ LAYOUT_PLAIN = "plain"
 _CLASSES_PREFIX = {LAYOUT_SPRING_BOOT: "BOOT-INF/classes/", LAYOUT_WAR: "WEB-INF/classes/", LAYOUT_PLAIN: ""}
 _LIB_PREFIX = {LAYOUT_SPRING_BOOT: "BOOT-INF/lib/", LAYOUT_WAR: "WEB-INF/lib/"}
 _SKIPPED_CLASSES = ("module-info", "package-info")
+# Main-Class de los lanzadores de frameworks: su paquete no es el de la aplicación
+LAUNCHERS = ("io.quarkus.", "io.helidon.", "org.springframework.boot.loader.", "io.micronaut.")
+# Anotaciones que delatan una clase con endpoints (búsqueda rápida en los bytes, sin parsear)
+_WEB_MARKERS = (b"Ljakarta/ws/rs/Path;", b"Ljavax/ws/rs/Path;", b"Lio/micronaut/http/annotation/Controller;",
+                b"Lorg/springframework/web/bind/annotation/", b"Lorg/springframework/stereotype/Controller;")
+# Paquetes de librerías y frameworks: en un uber-jar sus clases con esas anotaciones no son de la aplicación
+_LIBRARY_PACKAGES = ("io/quarkus/", "org/jboss/", "io/smallrye/", "io/vertx/", "io/netty/", "org/glassfish/",
+                     "io/micronaut/", "org/springframework/", "org/eclipse/", "io/swagger/", "org/apache/",
+                     "com/fasterxml/", "io/helidon/", "org/hibernate/", "jakarta/", "javax/", "org/openapitools/")
 
 
 @dataclass(frozen=True)
@@ -153,9 +162,23 @@ class JarArchive:
         if self.layout != LAYOUT_PLAIN:
             return None
         for cls in (self.start_class, self.main_class):
+            if cls and cls.startswith(LAUNCHERS):
+                return self._packages_with_endpoints() or None
             if cls:
                 return [root_package(cls)]
         return None
+
+    def _packages_with_endpoints(self) -> list[str]:
+        """Uber-jar de Quarkus y similares: la clase principal es del framework. Los paquetes de la aplicación son los
+        de las clases (fuera de las librerías conocidas) que llevan anotaciones de endpoints."""
+        found: set[str] = set()
+        for name, entry in self._classes.items():
+            if name.startswith(_LIBRARY_PACKAGES):
+                continue
+            data = self._zip.read(entry)
+            if any(m in data for m in _WEB_MARKERS):
+                found.add(root_package(name.replace("/", ".")))
+        return sorted(p for p in found if p)
 
     def app_classes(
         self, packages: Sequence[str] | None = None, include_lib: Sequence[str] | None = None

@@ -145,6 +145,21 @@ El escáner lee el bytecode sin ejecutar la aplicación. Qué reconoce:
   lo lleva, sale un aviso.
 - Javalin (la primera versión del backend del equipo lo usaba): rutas `app.get("/ruta", ...)`,
   `ApiBuilder`, y `ctx.bodyAsClass(...)` dentro del handler.
+- Jakarta REST (JAX-RS, `jakarta.ws.rs` y `javax.ws.rs`): Quarkus, Jersey,
+  Dropwizard, RESTEasy, Helidon MP y los servidores Jakarta EE.
+  - `@Path` en la clase o en una interfaz que implementa, `@GET`, `@POST`… y
+    métodos propios con `@HttpMethod`, localizadores de subrecursos.
+  - Parámetros `@PathParam`, `@QueryParam`, `@HeaderParam`, `@CookieParam`,
+    `@FormParam`, `@BeanParam` y `@DefaultValue`, y los de Quarkus REST
+    (`@RestPath`, `@RestQuery`, `@RestForm`…, o una variable de ruta sin anotar).
+  - Prefijo: `@ApplicationPath`, `quarkus.rest.path` y `quarkus.http.root-path`.
+  - Las interfaces con `@Path` que nadie implementa (clientes REST, como las de
+    `@RegisterRestClient`) no son endpoints: salen en un aviso.
+  - Quarkus: el uber-jar (`quarkus.package.jar.type=uber-jar`) o
+    `quarkus-app/quarkus-run.jar`, que lleva a `quarkus-app/app/`.
+- Micronaut: `@Controller`, `@Get`, `@Post`…, plantillas `{?max,offset}`,
+  `@PathVariable`, `@QueryValue`, `@Header`, `@Body` y parámetros sin anotar,
+  `micronaut.server.context-path`. Los clientes `@Client` no son endpoints.
 - DTO:
   - Campos, records y herencia.
   - Anotaciones de Jackson (`@JsonProperty`, `@JsonIgnore`) y de validación
@@ -153,9 +168,8 @@ El escáner lee el bytecode sin ejecutar la aplicación. Qué reconoce:
 
 Probado con el jar del backend (4 de 4 endpoints), con
 [Spring PetClinic](https://github.com/spring-projects/spring-petclinic)
-(17 de 17 mappings) y con seis aplicaciones Spring Boot 3.5 de prueba, una por
-forma de declarar endpoints, comparando con la lista que registra el propio
-Spring al arrancar:
+(17 de 17 mappings) y con nueve aplicaciones de prueba, comparando con la lista
+de rutas que da el propio framework:
 
 | Aplicación de prueba | Endpoints reales | Antes | Ahora |
 |---|---|---|---|
@@ -165,14 +179,20 @@ Spring al arrancar:
 | Web MVC funcional | 6 | 0 | 6 |
 | Spring Data REST (6 repositorios, uno oculto, búsquedas) | 38 | 0 | 38 |
 | Controlador en otro módulo del proyecto | 3 | 1 | 3 |
-| **Total** | **88** | **32** | **88** |
+| Jersey 3.1 (Jakarta REST) | 15 | 0 | 15 |
+| Quarkus 3.15 (Quarkus REST, uber-jar) | 7 | 0 | 7 |
+| Micronaut 4.6 | 9 | 0 | 9 |
+| **Total** | **119** | **32** | **119** |
 
 Las aplicaciones y el script que repite la comparación están en
-[spring-samples/](spring-samples/README.md).
+[scanner-samples/](scanner-samples/README.md).
 
 Lo que no lee: rutas montadas en tiempo de ejecución (concatenaciones o
 variables), los recursos de asociación de Spring Data REST
-(`/people/{id}/address`) y controladores Kotlin (no probados).
+(`/people/{id}/address`), los `@RequestBean` de Micronaut, los parámetros de
+matriz de Jakarta REST, el prefijo de un `web.xml` o de la configuración externa
+de Dropwizard, controladores Kotlin (no probados) y otros frameworks (Vert.x,
+Spark, Play) o lenguajes.
 
 Opciones útiles: `--package com.miempresa` para limitar el escaneo a un
 paquete, `--no-context-path`, `--no-javalin` e `--include-lib "modulo-*.jar"`

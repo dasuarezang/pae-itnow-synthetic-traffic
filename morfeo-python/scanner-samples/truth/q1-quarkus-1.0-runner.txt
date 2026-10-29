@@ -1,0 +1,8 @@
+[{'url': 'http://localhost:8080', 'description': 'Auto generated value'}, {'url': 'http://0.0.0.0:8080', 'description': 'Auto generated value'}]
+DUMP annotated {GET [/bank/api/accounts]}
+DUMP annotated {POST [/bank/api/accounts]}
+DUMP annotated {GET [/bank/api/accounts/{iban}]}
+DUMP annotated {DELETE [/bank/api/accounts/{iban}]}
+DUMP annotated {POST [/bank/api/accounts/{iban}/deposit]}
+DUMP annotated {POST [/bank/api/transfers]}
+DUMP annotated {GET [/bank/api/transfers/{id}]}
