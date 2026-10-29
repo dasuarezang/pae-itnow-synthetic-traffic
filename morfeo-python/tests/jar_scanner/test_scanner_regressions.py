@@ -285,7 +285,18 @@ def test_a_cast_or_a_string_receiver_is_not_a_route(fn3: dict[str, Any]) -> None
 
 def test_fourth_review_routes_are_exactly_these(fn3: dict[str, Any]) -> None:
     assert set(by_id(fn3)) == {"GET /p/q/h/i/j", "GET /z/h/i/j", "GET /person/{id}", "GET /person", "POST /person",
-                               "GET /br", "POST /br2", "GET /mp", "GET /lf"}
+                               "GET /br", "POST /br2", "GET /mp", "GET /lf",
+                               "GET /health", "GET /api/lx", "GET /la", "GET /lb/lc", "GET /items"}
+
+
+def test_a_predicate_stored_in_a_local_applies_where_it_is_used(fn3: dict[str, Any]) -> None:
+    ids = set(by_id(fn3))
+    assert {"GET /health", "GET /api/lx", "GET /la", "GET /lb/lc"} <= ids
+    assert not ids & {"GET /api/health", "GET /lc"}
+
+
+def test_a_text_from_a_string_array_is_not_the_route_below_it(fn3: dict[str, Any]) -> None:
+    assert "GET /items" in by_id(fn3)
 
 
 def test_many_methods_that_mount_thousands_of_routes_stop_at_the_jar_budget(jars: Any, monkeypatch: Any) -> None:
@@ -297,6 +308,13 @@ def test_many_methods_that_mount_thousands_of_routes_stop_at_the_jar_budget(jars
     doc = _scan_within(jars.regress_flood, 60)
     assert any("el jar declara más de 50000 rutas funcionales" in w for w in doc["warnings"])
     assert found == [50_000]
+
+
+def test_helpers_that_mount_each_other_without_routes_end_quickly(jars: Any) -> None:
+    # Chain: each of 9 levels mounts the next one six times and the last mounts itself (6^9 mounts, no routes). A
+    # result cut only by that self-recursion is still cached
+    doc = _scan_within(jars.regress_flood, 60)
+    assert not any("recorrer más de" in w for w in doc["warnings"])
 
 
 def test_a_class_with_bytes_that_are_not_utf8_is_a_class_format_error() -> None:

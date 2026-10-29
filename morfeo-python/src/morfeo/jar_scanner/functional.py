@@ -30,9 +30,10 @@ predicados:
 - Un ``@Bean`` montado por otro también se recorre suelto (Spring registra los dos); un prefijo desconocido
   (``path(variable)``) no se inventa: sus rutas se omiten con un aviso.
 - Contra jars corruptos u hostiles: una jerarquía cíclica se corta, cada método montado se calcula una vez (salvo
-  que su resultado saliera recortado: entonces se vuelve a calcular donde se monte), como mucho se incluyen
-  ``_MAX_ROUTES`` rutas por método y ``_MAX_TOTAL`` en todo el jar, y un método ilegible solo pierde sus propias
-  rutas.
+  que un tope recortara su resultado: entonces se vuelve a calcular donde se monte), como mucho se incluyen
+  ``_MAX_ROUTES`` rutas por método y ``_MAX_TOTAL`` en todo el jar, se recorren como mucho ``_MAX_SCANS`` métodos,
+  y un método ilegible solo pierde sus propias rutas.
+- Un predicado guardado en una variable (``RequestPredicate api = path("/api")``) se vuelve a apilar donde se usa.
 - Del handler (lambda o method reference, hasta tres niveles de llamadas) se leen ``pathVariable("x")``,
   ``param("x")``/``queryParam("x")`` y ``body(X.class)``/``bodyToMono(X.class)``.
 
@@ -94,6 +95,8 @@ _TEXT_TYPES = {"java.lang.String", "java.lang.Object", "java.lang.CharSequence"}
 _BEAN = "org.springframework.context.annotation.Bean"
 _MAX_ROUTES = 10_000   # rutas funcionales de un método: uno que monta lo mismo una y otra vez no lo agota todo
 _MAX_TOTAL = 50_000    # y de todo el jar: cientos de métodos así tampoco
+_MAX_SCANS = 20_000    # métodos recorridos (raíces, montajes y grupos) en todo el jar
+_AALOAD = OPCODES["aaload"]
 _PREDICATES = {pkg.replace("/", ".") + "RequestPredicate" for pkg in PACKAGES}
 _HTTP_METHOD = "org/springframework/http/HttpMethod"
 _STRING_CLASS = "java/lang/String"
@@ -132,6 +135,10 @@ class _State:
     locals: dict[int, str | None] = field(default_factory=dict)   # variables locales con un texto: String p = "/a"
     fresh: bool = False   # la instrucción anterior dejó un texto encima de la pila
     preds: list[_Pred] = field(default_factory=list)   # predicados construidos y aún sin usar
+    pred_fresh: bool = False   # la instrucción anterior construyó un predicado
+    pred_locals: dict[int, list[tuple[str | None, str | None]]] = field(default_factory=dict)   # var p = path("/x")
+    arrays: set[int] = field(default_factory=set)   # variables locales String[] (los parámetros)
+    string_array: bool = False   # hay un String[] cargado: el próximo aaload da un texto desconocido
     http_method: str | None = None   # el último HttpMethod.GET cargado, para method(…)
     target: _Target | None = None
 
@@ -166,7 +173,13 @@ class FunctionalScanner:
         self.load = load
         self.schemas = schemas
         self.warnings = warnings
-        self._mounted_routes: dict[tuple[tuple[str, str, str], tuple[str | None, ...]], list[Endpoint]] = {}
+        # lo que da cada método montado con cada argumento, y los métodos de la cadena de montaje que se cortaron
+        # por ciclo al calcularlo: el resultado vale donde esos métodos también se estén montando
+        self._mounted_routes: dict[tuple[tuple[str, str, str], tuple[str | None, ...]],
+                                   tuple[list[Endpoint], frozenset[tuple[str, str, str]]]] = {}
+        self._cycles: set[tuple[str, str, str]] = set()
+        self._scans = 0       # métodos recorridos en todo el jar
+        self._tired = False
         self._routes = 0      # rutas del método que se está recorriendo
         self._total = 0       # rutas de los métodos ya recorridos
         self._full = False
@@ -186,6 +199,7 @@ class FunctionalScanner:
                     self._warn_total()
                     return out
                 found: list[Endpoint] = []
+                self._cycles = set()
                 self._routes, self._full = 0, False   # el tope de rutas es de cada método: uno hostil no deja sin
                 try:                                  # rutas a los demás
                     self._scan(cls, m, "", found, 0)
@@ -318,8 +332,10 @@ class FunctionalScanner:
         helper ``crud("/users")`` montado desde otro método)."""
         cp = cls.constant_pool
         here = (cls.this_class, m.name, m.descriptor)
-        st = _State(locals=_string_parameters(m, given))
+        st = _State(locals=_string_parameters(m, given), arrays=_string_array_parameters(m))
         routes: list[_Route] = []
+        if not self._work():
+            return
 
         def where() -> str:
             return f"{cls.name}.{m.name}"
@@ -336,6 +352,7 @@ class FunctionalScanner:
         for ins in self._instructions(cls, m):
             op = ins.opcode
             fresh = False   # ¿esta instrucción ha dejado un texto encima de la pila?
+            pred_fresh = False   # ¿y un predicado?
             if op in (LDC, LDC_W):
                 value = cp.value(ins.operands[0])
                 if isinstance(value, str):
@@ -348,21 +365,36 @@ class FunctionalScanner:
                     fresh = True
                 elif ref.owner == _HTTP_METHOD:
                     st.http_method = ref.name   # method(HttpMethod.GET)
+                elif ref.descriptor == "[" + _STRING:
+                    st.string_array = True
+            elif op == _AALOAD:
+                if st.string_array:
+                    st.texts.append(None)   # args[0]: un texto desconocido
+                    fresh = True
+                st.string_array = False
             elif op == _CHECKCAST:
                 if cp.class_name(ins.operands[0]) == _STRING_CLASS:
                     st.texts.append(None)   # (String) map.get("k"): un texto desconocido
                     fresh = True
             elif op in _ASTORE:
                 slot = _ASTORE[op] if _ASTORE[op] is not None else ins.operands[0]
+                st.locals.pop(slot, None)
+                st.pred_locals.pop(slot, None)
+                st.arrays.discard(slot)
                 if st.fresh and st.texts:
                     st.locals[slot] = st.texts.pop()   # String p = "/a"
-                else:
-                    st.locals.pop(slot, None)
+                elif st.pred_fresh and st.preds:
+                    st.pred_locals[slot] = st.preds.pop().alts   # RequestPredicate p = path("/a")
             elif op in _ALOAD:
                 slot = _ALOAD[op] if _ALOAD[op] is not None else ins.operands[0]
                 if slot in st.locals:
                     st.texts.append(st.locals[slot])
                     fresh = True
+                elif slot in st.pred_locals:   # el predicado empieza donde se usa, no donde se construyó
+                    st.preds.append(_Pred(list(st.pred_locals[slot]), len(routes)))
+                    pred_fresh = True
+                elif slot in st.arrays:
+                    st.string_array = True
             elif op == INVOKEDYNAMIC:
                 target = self._lambda_target(cls, ins.operands[0])
                 if target is not None:
@@ -375,6 +407,7 @@ class FunctionalScanner:
                 ref = cp.member_ref(ins.operands[0])
                 api = _api(ref.owner)
                 name, desc = ref.name, ref.descriptor
+                st.string_array = False
                 if api is None:
                     # una llamada se lleva sus argumentos String; un último argumento Object (List.of("x"),
                     # map.get("k")) solo si la instrucción anterior acaba de cargar ese texto: requireNonNull(h) de
@@ -384,14 +417,14 @@ class FunctionalScanner:
                     strings = tuple(st.take_texts(kinds.count(True)))
                     if last_object:
                         st.take_texts(1)
-                    if ref.owner == _STRING_CLASS and op != INVOKESTATIC:
+                    if ref.owner == _STRING_CLASS and op != INVOKESTATIC and name != "<init>":
                         st.take_texts(1)   # "abc".equals(x): el receptor también es un texto
                     if desc.endswith(_RETURNS_ROUTES):
                         self._mount(cls, m, _Target(ref.owner, name, desc), routes, depth, mounting + (here,), strings)
                     elif desc.endswith(")" + _STRING):
                         st.texts.append(None)   # el resultado de una llamada: desconocido
                         fresh = True
-                    st.fresh = fresh
+                    st.fresh, st.pred_fresh = fresh, False
                     continue
                 args = st.take_texts(_string_args(desc))
                 # el receptor de and/or también es un predicado
@@ -399,6 +432,7 @@ class FunctionalScanner:
                                       len(routes))
                 if desc.endswith(_RETURNS_PREDICATE):
                     st.preds.append(self._predicate(api, name, args, preds, st, len(routes)))
+                    pred_fresh = True
                 elif api in ("RouterFunctions", "RouterFunction", "RouterFunctions$Builder") and \
                         name in ("route", "andRoute") and preds:
                     for method, path in preds[0].alts:   # GET("/a").or(GET("/b")): una ruta por cada lado
@@ -424,7 +458,7 @@ class FunctionalScanner:
                     for text in texts:
                         self._group(cls, m, st.target, text, routes, depth, mounting + (here,))
                     st.reset()
-            st.fresh = fresh
+            st.fresh, st.pred_fresh = fresh, pred_fresh
         for r in routes:
             r.endpoint.path = join_paths(prefix, r.path) if (prefix or r.path) else "/"
             out.append(r.endpoint)
@@ -482,6 +516,19 @@ class FunctionalScanner:
             self._scan(group_cls, group_m, "", nested, depth + 1, mounting)
             routes.extend(_Route(e, join_paths(text, e.path)) for e in nested)
 
+    def _work(self) -> bool:
+        """Queda trabajo: un jar cuyos métodos se montan unos a otros sin declarar rutas no tiene tope de rutas que
+        lo pare, así que también hay un tope de métodos recorridos en todo el jar."""
+        if self._scans < _MAX_SCANS:
+            self._scans += 1
+            return True
+        self._cuts += 1
+        if not self._tired:
+            self._tired = True
+            self.warnings.append(f"las rutas funcionales piden recorrer más de {_MAX_SCANS} métodos: el resto no "
+                                 "se incluye")
+        return False
+
     def _warn_total(self) -> None:
         if not self._total_full:
             self._total_full = True
@@ -510,8 +557,10 @@ class FunctionalScanner:
                mounting: tuple[tuple[str, str, str], ...], given: tuple[str | None, ...]) -> None:
         """Las rutas que devuelve otro método de la aplicación, en su sitio: un ``nest`` posterior les añade el
         prefijo. Una cadena de métodos se sigue entera; un método que ya se está montando (recursión) no se vuelve
-        a montar, y lo que da cada método con cada argumento se calcula una sola vez, salvo que algo se cortara al
-        calcularlo (un ciclo, el tope de rutas o de anidamiento): ese resultado depende de desde dónde se montó.
+        a montar, y lo que da cada método con cada argumento se calcula una sola vez. Un resultado cortado por un
+        ciclo se reutiliza donde los métodos de ese ciclo también se estén montando (el corte sería el mismo); uno
+        cortado por un tope (de rutas, de trabajo o de anidamiento) no se guarda, porque depende de desde dónde se
+        montó.
 
         El método montado empieza su propio anidamiento de grupos (``depth`` no pasa): sus rutas son las mismas se
         monte desde donde se monte. Las rutas que declara al calcularse solo cuentan para el tope mientras tanto;
@@ -522,7 +571,7 @@ class FunctionalScanner:
         owner, method = resolved
         key = (owner.this_class, method.name, method.descriptor)
         if key in mounting:
-            self._cuts += 1
+            self._cycles.add(key)   # se corta igual mientras key se esté montando: no impide guardar el resultado
             return
         if not self._has_room():
             self._room()   # avisa y cuenta el corte
@@ -531,9 +580,13 @@ class FunctionalScanner:
             self.warnings.append(f"{cls.name}.{m.name}: rutas montadas a más de {_MAX_MOUNTS} niveles; no se siguen")
             self._cuts += 1
             return
-        cached = self._mounted_routes.get((key, given))
-        if cached is None:
-            cached, cuts, held = [], self._cuts, self._routes
+        entry = self._mounted_routes.get((key, given))
+        if entry is not None and entry[1] <= set(mounting):
+            cached = entry[0]
+            self._cycles |= entry[1]
+        else:
+            cached, cuts, held, outer = [], self._cuts, self._routes, self._cycles
+            self._cycles = set()
             try:
                 self._scan(owner, method, "", cached, 0, mounting, given)
             except ClassFormatError as exc:   # un helper ilegible pierde sus rutas, no las de quien lo monta
@@ -541,8 +594,10 @@ class FunctionalScanner:
                                      "incluyen")
                 cached = []
             self._routes = held
+            cycles = frozenset(self._cycles - {key})   # volver a sí mismo se corta igual desde cualquier sitio
+            self._cycles = outer | cycles
             if self._cuts == cuts:
-                self._mounted_routes[(key, given)] = cached
+                self._mounted_routes[(key, given)] = (cached, cycles)
         for e in cached:
             if not self._room():
                 break
@@ -671,6 +726,21 @@ def _string_parameters(m: MemberInfo, given: tuple[str | None, ...]) -> dict[int
         if p.kind == "class" and p.name == "java.lang.String":
             slots[slot] = given[strings] if strings < len(given) else None
             strings += 1
+        slot += 2 if p.kind == "primitive" and p.name in ("long", "double") else 1
+    return slots
+
+
+def _string_array_parameters(m: MemberInfo) -> set[int]:
+    """Huecos de variable local de los parámetros ``String[]`` (y ``String...``) del método."""
+    try:
+        params, _ = parse_method_descriptor(m.descriptor)
+    except SignatureError:
+        return set()
+    slots: set[int] = set()
+    slot = 0 if m.access_flags & ACC_STATIC else 1
+    for p in params:
+        if p.kind == "array" and p.args and p.args[0].kind == "class" and p.args[0].name == "java.lang.String":
+            slots.add(slot)
         slot += 2 if p.kind == "primitive" and p.name in ("long", "double") else 1
     return slots
 
