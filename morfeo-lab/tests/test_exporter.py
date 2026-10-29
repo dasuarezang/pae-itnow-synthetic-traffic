@@ -106,6 +106,27 @@ class Tail(unittest.TestCase):
         (work / ".done").touch()
         self.assertEqual(exporter.generator_state(str(work)), 2)
 
+    def test_first_server_error(self):
+        text = self.metrics.render(1)
+        m = re.search(rf'morfeo_first_server_error_seconds({LABELS}) ([\d.]+)', text)
+        self.assertIsNotNone(m)
+        self.assertIn('code="503"', m.group(1))
+        self.assertGreater(float(m.group(2)), synth.START)
+
+    def test_stop_request(self):
+        work = self.tmp / "work"
+        work.mkdir()
+        self.assertEqual(exporter.render_stop(str(work), 'run="r"'), "")
+        (work / ".stop").write_text('{"by": "autostop", "reason": "5xx in \\"POST /a\\"", "at": 1700000000.5}')
+        text = exporter.render_stop(str(work), 'run="r"')
+        self.assertIn('by="autostop"', text)
+        self.assertIn("1700000000.500", text)
+        for line in text.splitlines():
+            if line and not line.startswith("#"):
+                self.assertRegex(line, LINE)
+        (work / ".stop").write_text("")   # a bare file: the time of the file
+        self.assertIn('by="lab"', exporter.render_stop(str(work), ""))
+
 
 if __name__ == "__main__":
     unittest.main()

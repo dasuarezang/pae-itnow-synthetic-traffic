@@ -24,7 +24,9 @@ meaning. Adding keys does not change it, so readers must ignore keys they do not
 | Key | |
 |---|---|
 | `schema_version`, `producer`, `lab_version`, `run_id`, `started_at`, `wall_clock_s` | identity |
-| `interrupted` | `true` when the run was stopped with Ctrl+C: the figures cover what ran until then |
+| `interrupted` | `true` when the test was stopped before its end (by hand or automatically): the figures cover what ran until then |
+| `stop` | who stopped it and why, or `null`: `by` (`autostop`, `terminal`, `grafana`, `ctrl_c`, `time_limit`), `reason`, `at` (Unix time), and for `autostop` the `endpoint`, `code` and `window` that triggered it |
+| `failure` | where the server started to fail, or `null` when nothing failed and nobody stopped the test (see below) |
 | `verdict` | `PASS`, `PASS_WITH_WARNINGS` or `FAIL` |
 | `scenario` | what the plan asks for: model, duration, ramp-up, peak users or rate, thread groups, endpoints, how the load is divided |
 | `application` | name, replicas, resources, environment (private values masked), image |
@@ -44,6 +46,14 @@ meaning. Adding keys does not change it, so readers must ignore keys they do not
 | `profile` | the CPU profile summary, when profiling was on |
 | `timeline`, `series`, `percentile_curve`, `noise_windows` | data behind the charts and the comparison between runs |
 | `links` | relative paths to the JMeter report, the flame graph, the application logs |
+
+`failure` has: `stop` (as above, plus `at_iso` and `at_s`, seconds since the start of the load); `first`, the first
+server error of the load (`at`, `at_s`, `endpoint`, `code`, `class`, `message`, `elapsed_ms`, `generator`, `thread`,
+`before_in_thread`: what the same virtual user did just before, and `session`: the `client_id`, `session_id` and the
+session's requests up to the error, from the application's traffic log); `endpoints[]`, every endpoint with server
+errors (`server_errors`, `share_of_errors`, `rate`, `codes`, `first_at_s`, `last_at_s`, `first`); `before_stop`, what
+failed in the 10 s before the stop; and `app_log`, the application's console output from 10 s before the first error
+to the stop (`file`, `lines`, `notable`: its WARN and ERROR lines).
 
 A window (`overall`, `steady`, each endpoint) has: `requests`, `duration_s`, `throughput_rps` (all requests per
 second), `goodput_rps` (successful ones), `failed_requests`, `error_rate`, `server_error_rate`, `by_class`

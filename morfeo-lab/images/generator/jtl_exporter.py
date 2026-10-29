@@ -23,7 +23,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TRANSACTION = "Number of samples in transaction"   # responseMessage of a Transaction Controller sample
+TRANSACTION = "Number of samples in transaction"
+FAILURES = ("server_5xx", "network", "assertion")   # server errors: what stops a test by itself   # responseMessage of a Transaction Controller sample
 STALE_S = 30.0   # seconds without samples after which a JMeter process counts as finished (longer than a think time)
 BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
 THREAD_NAME = re.compile(r"^(.*) \d+-\d+$")   # JMeter names a thread '<thread group name> <group>-<thread>'
@@ -59,6 +60,7 @@ class Metrics:
         self.bytes_total = 0
         self.threads_by_file: dict[str, tuple[int, float]] = {}   # results file -> (allThreads, when it was seen)
         self.first_sample_ts: float | None = None
+        self.first_failure: tuple[float, str, str] | None = None   # (unix time, endpoint, code) of the load stage
         self.parse_errors = 0
 
     def stage_of(self, thread_name: str) -> str:
@@ -89,6 +91,10 @@ class Metrics:
                 self.threads_by_file[source] = (threads, time.time())
             if stage == "main" and ts_ms > 0 and (self.first_sample_ts is None or ts_ms / 1000.0 < self.first_sample_ts):
                 self.first_sample_ts = ts_ms / 1000.0
+            if stage == "main" and ts_ms > 0 and classify(code, ok) in FAILURES:
+                end = ts_ms / 1000.0 + sec   # when the answer (or the error) arrived
+                if self.first_failure is None or end < self.first_failure[0]:
+                    self.first_failure = (end, label, code)
 
     def render(self, state: int) -> str:
         c = ",".join(f'{k}="{_esc(v)}"' for k, v in self.const.items())
@@ -129,6 +135,12 @@ class Metrics:
             w("# HELP morfeo_generator_state 0 waiting, 1 running, 2 finished.\n")
             w("# TYPE morfeo_generator_state gauge\n")
             w(f"morfeo_generator_state{{{c}}} {state}\n")
+            if self.first_failure is not None:
+                at, label, code = self.first_failure
+                w("# HELP morfeo_first_server_error_seconds Unix time of the first server error of the load.\n")
+                w("# TYPE morfeo_first_server_error_seconds gauge\n")
+                w(f'morfeo_first_server_error_seconds{{{cp}endpoint="{_esc(label)}",code="{_esc(code[:80])}"}} '
+                  f"{at:.3f}\n")
             if self.first_sample_ts is not None:
                 w("# HELP morfeo_first_sample_seconds Unix time of the first request of the load (not of the setUp).\n")
                 w("# TYPE morfeo_first_sample_seconds gauge\n")
@@ -238,6 +250,35 @@ class JtlTailer(threading.Thread):
                 self.m.parse_errors += 1
 
 
+def stop_request(work: str) -> dict | None:
+    """The stop request the lab wrote to /work/.stop (by, reason, at), or None. A bare file still counts."""
+    path = os.path.join(work, ".stop")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.loads(fh.read() or "{}")
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    if not data.get("at"):
+        with contextlib.suppress(OSError):
+            data["at"] = os.path.getmtime(path)
+    return data
+
+
+def render_stop(work: str, labels: str) -> str:
+    """The moment of the stop and why: Grafana draws it as a mark on every chart."""
+    req = stop_request(work)
+    if not req or not req.get("at"):
+        return ""
+    prefix = labels + "," if labels else ""
+    return ("# HELP morfeo_stop_requested_seconds Unix time when the test was asked to stop, and why.\n"
+            "# TYPE morfeo_stop_requested_seconds gauge\n"
+            f'morfeo_stop_requested_seconds{{{prefix}by="{_esc(req.get("by") or "lab")}",'
+            f'reason="{_esc(str(req.get("reason") or "Stop requested")[:300])}"}} {float(req["at"]):.3f}\n')
+
+
 def generator_state(work: str) -> int:
     if os.path.exists(os.path.join(work, ".done")):
         return 2
@@ -265,7 +306,8 @@ def main():
         def do_GET(self):
             if self.path.startswith("/metrics"):
                 state = generator_state(args.work)
-                body = (metrics.render(state) + published.render(state, run_labels, metrics.first_sample_ts)).encode()
+                body = (metrics.render(state) + published.render(state, run_labels, metrics.first_sample_ts)
+                        + (render_stop(args.work, run_labels) if const.get("generator", "0") == "0" else "")).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; version=0.0.4")
             elif self.path.startswith("/healthz"):

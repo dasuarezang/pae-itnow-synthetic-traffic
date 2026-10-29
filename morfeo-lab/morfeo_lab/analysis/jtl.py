@@ -24,8 +24,8 @@ KPI_COLUMNS = {"timeStamp", "elapsed", "label", "responseCode", "responseMessage
                "allThreads", "bytes", "Connect"}
 TRANSACTION = "Number of samples in transaction"   # responseMessage of a Transaction Controller sample
 _THREAD = re.compile(r"^(.*) \d+-\d+$")            # JMeter names a thread '<thread group name> <group>-<thread>'
-COLUMNS = ["ts", "elapsed", "label", "code", "success", "threads", "bytes", "connect", "message", "group", "stage",
-           "generator", "src", "cls"]
+COLUMNS = ["ts", "elapsed", "label", "code", "success", "threads", "bytes", "connect", "message", "thread", "group",
+           "stage", "generator", "src", "cls"]
 
 
 def jtl_files(raw_dir: Path) -> list[str]:
@@ -86,6 +86,7 @@ def load_jtl(raw_dir: Path, stages: dict[str, str] | None = None) -> pd.DataFram
             "bytes": pd.to_numeric(df["bytes"], errors="coerce") if "bytes" in df else 0,
             "connect": pd.to_numeric(df["Connect"], errors="coerce") if "Connect" in df else np.nan,
             "message": df.get("responseMessage", ""),
+            "thread": thread,
             "group": group,
             "stage": group.map(lambda g: stages.get(g, "main")),
             "generator": generator_of(f),
@@ -96,7 +97,7 @@ def load_jtl(raw_dir: Path, stages: dict[str, str] | None = None) -> pd.DataFram
     df = pd.concat(frames, ignore_index=True).dropna(subset=["ts", "elapsed"])
     df = df.sort_values("ts", kind="stable").reset_index(drop=True)
     df["cls"] = classify(df["code"], df["success"])
-    for c in ("label", "code", "message", "group", "stage", "cls"):   # few distinct values: much less memory
+    for c in ("label", "code", "message", "thread", "group", "stage", "cls"):   # few distinct values: much less memory
         df[c] = df[c].astype("category")
     return df
 

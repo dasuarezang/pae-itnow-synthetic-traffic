@@ -152,6 +152,8 @@ td.wrap .mono{word-break:break-all}
 .callout ul.why{margin:6px 0 0;padding-left:20px}
 .callout ul.why li{margin:2px 0}
 .callout.warn{border-left-color:var(--warning);background:var(--warn-bg)}
+pre.log{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all;border:1px solid var(--ring);border-radius:10px;padding:10px 12px;margin:8px 0 0;max-height:320px;overflow:auto}
+tr.hit td{background:var(--bad-bg)}
 .cap{font-size:13px;color:var(--ink-2);margin:8px 0}
 
 /* charts */

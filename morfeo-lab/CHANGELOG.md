@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+### Stopping a test and seeing where the server failed
+
+- A running test can be stopped from any terminal (`morfeo-lab stop`) and from Grafana (a **Stop the test** button
+  that opens the stop page `run` serves on `http://localhost:7071/stop`), besides `Ctrl+C`. The partial results are
+  always kept and analysed.
+- **Automatic stop**: a test stops by itself when more than 1 % of the requests of the last 10 s are server errors,
+  and at least 3 of them (`autostop` in `config/lab.yaml`; `run --no-autostop` turns it off for one run).
+- Grafana marks the first server error (endpoint and code) and the stop (who and why) on every chart.
+- The report, the terminal and `summary.json` (`stop`, `failure`) say who stopped the test and why, the first server
+  error with the client and session that got it and the session's earlier requests, every endpoint with server
+  errors, and the application's log from 10 s before the first error to the stop
+  (`app/around-first-error.log`).
+
 ## 1.0.0
 
 First release of the MORFEO lab.

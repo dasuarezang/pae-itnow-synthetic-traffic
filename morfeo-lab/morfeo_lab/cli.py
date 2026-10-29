@@ -12,7 +12,7 @@ from .config import load_lab, load_target
 from .console import error, hint, kv, ok, step, warn
 from .errors import LabError
 from .paths import rel
-from .run import finalize_scenario, open_in_browser, parse_properties, run, run_summaries
+from .run import finalize_scenario, open_in_browser, parse_properties, run, run_summaries, stop_running
 from .shell import cmd_name
 from .units import slug
 
@@ -34,6 +34,7 @@ Application
 Tests
   validate [plans...]          check plans without a cluster (--json for CI)
   run [plans...]               run plans against the deployed application
+  stop                         stop the running test (from any terminal); the results are kept
 
 Results
   open [run|history|grafana]   open results in the browser
@@ -109,7 +110,11 @@ def cmd_run(lab, args):
     return run(lab, args.plans, target=args.application, generators=_generators_arg(args.generators), tag=args.tag,
                reset=not args.no_reset, fresh=args.fresh, keep_job=args.keep_job, open_page=args.open,
                baseline=args.baseline, jmeter_report=not args.no_jmeter_report,
-               properties=parse_properties(args.prop))
+               properties=parse_properties(args.prop), autostop=not args.no_autostop)
+
+
+def cmd_stop(lab, args):
+    return stop_running(lab, args.reason)
 
 
 def _runs(lab) -> list[Path]:
@@ -252,7 +257,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--baseline", metavar="RUN",
                    help="earlier run to compare with: worse latency or errors than it fail the plan")
     r.add_argument("--no-jmeter-report", action="store_true", help="skip the JMeter HTML report (faster)")
+    r.add_argument("--no-autostop", action="store_true",
+                   help="do not stop the test when the server fails (autostop in config/lab.yaml)")
     r.set_defaults(fn=cmd_run)
+
+    sp = sub.add_parser("stop", help="stop the running test; the results so far are kept")
+    sp.add_argument("--reason", help="why, shown in the report and in Grafana")
+    sp.set_defaults(fn=cmd_stop)
 
     o = sub.add_parser("open", help="open results in the browser")
     o.add_argument("what", nargs="?", help="empty = last run · <run-id> · history · grafana")
