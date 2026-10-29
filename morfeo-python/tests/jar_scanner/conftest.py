@@ -76,6 +76,7 @@ class Jars:
     regress_fn2_classes: Path  # sus .class, para fabricar jars corruptos en los tests
     regress_fn3: Path  # rutas funcionales: caché de montajes, Builder.route, nest(accept) y method(GET)
     regress_flood: Path  # muchos métodos que montan miles de rutas cada uno: el tope de todo el jar
+    regress_deep: Path  # helpers que se montan unos a otros sin rutas, en cadena larga: la caché y el tope de trabajo
 
 
 @pytest.fixture(scope="session")
@@ -188,6 +189,7 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
         regress_fn3=regress_boot("regress-fn3.jar", "fn3", "com.example.regress.fn3.Person", ("spring-webmvc-6.2.1.jar",)),
         regress_flood=regress_boot("regress-flood.jar", "flood", "com.example.regress.flood.Flood",
                                    ("spring-webmvc-6.2.1.jar",)),
+        regress_deep=regress_boot("regress-deep.jar", "deep", "com.example.regress.deep.Chain", ("spring-webmvc-6.2.1.jar",)),
         regress_jersey=regress_boot("regress-jersey.jar", "jersey", "com.example.regress.jersey.JerseyApplication",
                                     ("spring-boot-starter-jersey-3.5.16.jar", "jersey-server-3.1.9.jar"),
                                     resources / "jersey" / "application.properties"),

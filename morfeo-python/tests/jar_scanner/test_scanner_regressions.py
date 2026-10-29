@@ -312,9 +312,11 @@ def test_many_methods_that_mount_thousands_of_routes_stop_at_the_jar_budget(jars
 
 def test_helpers_that_mount_each_other_without_routes_end_quickly(jars: Any) -> None:
     # Chain: each of 9 levels mounts the next one six times and the last mounts itself (6^9 mounts, no routes). A
-    # result cut only by that self-recursion is still cached
-    doc = _scan_within(jars.regress_flood, 60)
+    # result cut only by that self-recursion is still cached. Padded: 20 levels of two mounts with long methods,
+    # deeper than the mount limit; that cut does not block the cache either
+    doc = _scan_within(jars.regress_deep, 30)
     assert not any("recorrer más de" in w for w in doc["warnings"])
+    assert any("Padded" in w and "más de 16 niveles" in w for w in doc["warnings"])
 
 
 def test_a_class_with_bytes_that_are_not_utf8_is_a_class_format_error() -> None:

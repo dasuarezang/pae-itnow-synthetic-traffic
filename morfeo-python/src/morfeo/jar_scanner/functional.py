@@ -31,8 +31,8 @@ predicados:
   (``path(variable)``) no se inventa: sus rutas se omiten con un aviso.
 - Contra jars corruptos u hostiles: una jerarquía cíclica se corta, cada método montado se calcula una vez (salvo
   que un tope recortara su resultado: entonces se vuelve a calcular donde se monte), como mucho se incluyen
-  ``_MAX_ROUTES`` rutas por método y ``_MAX_TOTAL`` en todo el jar, se recorren como mucho ``_MAX_SCANS`` métodos,
-  y un método ilegible solo pierde sus propias rutas.
+  ``_MAX_ROUTES`` rutas por método y ``_MAX_TOTAL`` en todo el jar, se recorren como mucho ``_MAX_STEPS``
+  instrucciones, y un método ilegible solo pierde sus propias rutas.
 - Un predicado guardado en una variable (``RequestPredicate api = path("/api")``) se vuelve a apilar donde se usa.
 - Del handler (lambda o method reference, hasta tres niveles de llamadas) se leen ``pathVariable("x")``,
   ``param("x")``/``queryParam("x")`` y ``body(X.class)``/``bodyToMono(X.class)``.
@@ -95,7 +95,7 @@ _TEXT_TYPES = {"java.lang.String", "java.lang.Object", "java.lang.CharSequence"}
 _BEAN = "org.springframework.context.annotation.Bean"
 _MAX_ROUTES = 10_000   # rutas funcionales de un método: uno que monta lo mismo una y otra vez no lo agota todo
 _MAX_TOTAL = 50_000    # y de todo el jar: cientos de métodos así tampoco
-_MAX_SCANS = 20_000    # métodos recorridos (raíces, montajes y grupos) en todo el jar
+_MAX_STEPS = 3_000_000   # instrucciones recorridas (raíces, montajes y grupos) en todo el jar: unos segundos
 _AALOAD = OPCODES["aaload"]
 _PREDICATES = {pkg.replace("/", ".") + "RequestPredicate" for pkg in PACKAGES}
 _HTTP_METHOD = "org/springframework/http/HttpMethod"
@@ -178,8 +178,9 @@ class FunctionalScanner:
         self._mounted_routes: dict[tuple[tuple[str, str, str], tuple[str | None, ...]],
                                    tuple[list[Endpoint], frozenset[tuple[str, str, str]]]] = {}
         self._cycles: set[tuple[str, str, str]] = set()
-        self._scans = 0       # métodos recorridos en todo el jar
+        self._steps = 0       # instrucciones recorridas en todo el jar
         self._tired = False
+        self._decoded: dict[tuple[str, str, str], list] = {}  # type: ignore[type-arg]
         self._routes = 0      # rutas del método que se está recorriendo
         self._total = 0       # rutas de los métodos ya recorridos
         self._full = False
@@ -213,13 +214,18 @@ class FunctionalScanner:
     # -- bytecode ---------------------------------------------------------------
 
     def _instructions(self, cls: ClassFile, m: MemberInfo) -> list:  # type: ignore[type-arg]
-        if m.code is None:
-            return []
-        try:
-            return list(iter_instructions(m.code.code))
-        except BytecodeError as exc:
-            self.warnings.append(f"{cls.name}.{m.name}: bytecode ilegible ({exc})")
-            return []
+        """Las instrucciones del método, decodificadas una sola vez aunque se recorra muchas veces."""
+        key = (cls.this_class, m.name, m.descriptor)
+        found = self._decoded.get(key)
+        if found is None:
+            found = []
+            if m.code is not None:
+                try:
+                    found = list(iter_instructions(m.code.code))
+                except BytecodeError as exc:
+                    self.warnings.append(f"{cls.name}.{m.name}: bytecode ilegible ({exc})")
+            self._decoded[key] = found
+        return found
 
     def _bootstrap_owner(self, cls: ClassFile, index: int):  # type: ignore[no-untyped-def]
         try:
@@ -334,7 +340,8 @@ class FunctionalScanner:
         here = (cls.this_class, m.name, m.descriptor)
         st = _State(locals=_string_parameters(m, given), arrays=_string_array_parameters(m))
         routes: list[_Route] = []
-        if not self._work():
+        instructions = self._instructions(cls, m)
+        if not self._work(len(instructions)):
             return
 
         def where() -> str:
@@ -349,7 +356,7 @@ class FunctionalScanner:
                     routes.append(_Route(self._endpoint(method, cls, m, st.target), path))
             st.reset()
 
-        for ins in self._instructions(cls, m):
+        for ins in instructions:
             op = ins.opcode
             fresh = False   # ¿esta instrucción ha dejado un texto encima de la pila?
             pred_fresh = False   # ¿y un predicado?
@@ -381,6 +388,7 @@ class FunctionalScanner:
                 st.locals.pop(slot, None)
                 st.pred_locals.pop(slot, None)
                 st.arrays.discard(slot)
+                st.string_array = False
                 if st.fresh and st.texts:
                     st.locals[slot] = st.texts.pop()   # String p = "/a"
                 elif st.pred_fresh and st.preds:
@@ -516,17 +524,18 @@ class FunctionalScanner:
             self._scan(group_cls, group_m, "", nested, depth + 1, mounting)
             routes.extend(_Route(e, join_paths(text, e.path)) for e in nested)
 
-    def _work(self) -> bool:
-        """Queda trabajo: un jar cuyos métodos se montan unos a otros sin declarar rutas no tiene tope de rutas que
-        lo pare, así que también hay un tope de métodos recorridos en todo el jar."""
-        if self._scans < _MAX_SCANS:
-            self._scans += 1
+    def _work(self, steps: int) -> bool:
+        """Queda trabajo para recorrer ``steps`` instrucciones más: un jar cuyos métodos se montan unos a otros sin
+        declarar rutas no tiene tope de rutas que lo pare, así que también hay un tope de instrucciones recorridas en
+        todo el jar."""
+        if self._steps + steps <= _MAX_STEPS:
+            self._steps += steps
             return True
         self._cuts += 1
         if not self._tired:
             self._tired = True
-            self.warnings.append(f"las rutas funcionales piden recorrer más de {_MAX_SCANS} métodos: el resto no "
-                                 "se incluye")
+            self.warnings.append(f"las rutas funcionales piden recorrer más de {_MAX_STEPS} instrucciones: el resto "
+                                 "no se incluye")
         return False
 
     def _warn_total(self) -> None:
@@ -577,8 +586,10 @@ class FunctionalScanner:
             self._room()   # avisa y cuenta el corte
             return
         if len(mounting) > _MAX_MOUNTS:
+            # como un ciclo: más de _MAX_MOUNTS niveles no es código real, y un resultado que no lo tenga en cuenta
+            # al reutilizarse vale; si bloqueara la caché, una cadena larga con varios montajes por nivel sería
+            # exponencial
             self.warnings.append(f"{cls.name}.{m.name}: rutas montadas a más de {_MAX_MOUNTS} niveles; no se siguen")
-            self._cuts += 1
             return
         entry = self._mounted_routes.get((key, given))
         if entry is not None and entry[1] <= set(mounting):
