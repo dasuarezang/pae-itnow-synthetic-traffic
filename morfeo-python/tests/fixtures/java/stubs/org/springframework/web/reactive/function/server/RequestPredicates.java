@@ -9,5 +9,6 @@ public abstract class RequestPredicates {
   public static RequestPredicate DELETE(String pattern) { return null; }
   public static RequestPredicate OPTIONS(String pattern) { return null; }
   public static RequestPredicate path(String pattern) { return null; }
-  public static RequestPredicate accept(String mediaType) { return null; }
+  public static RequestPredicate accept(org.springframework.http.MediaType... mediaTypes) { return null; }
+  public static RequestPredicate param(String name, String value) { return null; }
 }

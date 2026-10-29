@@ -13,3 +13,5 @@ DUMP annotated {GET [/shop/orders/search]}
 DUMP annotated {GET [/shop/orders/{orderId}]}
 DUMP annotated {GET [/shop]}
 DUMP annotated {GET [/shop/health]}
+DUMP annotated {POST [/shop/arrays/bytes]}
+DUMP annotated {GET [/shop/arrays/tags]}

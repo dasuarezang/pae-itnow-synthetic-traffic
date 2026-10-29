@@ -9,6 +9,7 @@ public abstract class RouterFunctions {
     Builder GET(String pattern, HandlerFunction<ServerResponse> handler);
     Builder GET(String pattern, RequestPredicate predicate, HandlerFunction<ServerResponse> handler);
     Builder GET(HandlerFunction<ServerResponse> handler);
+    Builder GET(RequestPredicate predicate, HandlerFunction<ServerResponse> handler);
     Builder HEAD(String pattern, HandlerFunction<ServerResponse> handler);
     Builder HEAD(String pattern, RequestPredicate predicate, HandlerFunction<ServerResponse> handler);
     Builder HEAD(HandlerFunction<ServerResponse> handler);

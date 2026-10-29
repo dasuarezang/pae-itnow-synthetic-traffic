@@ -16,7 +16,7 @@ public class MvcRoutes {
 
     /** route(GET(...), h).andRoute(POST(...).and(accept(...)), h) */
     public RouterFunction<ServerResponse> hello() {
-        return route(GET("/fn/hello"), this::hello).andRoute(POST("/fn/hello").and(org.springframework.web.servlet.function.RequestPredicates.accept("application/json")), this::hello);
+        return route(GET("/fn/hello"), this::hello).andRoute(POST("/fn/hello").and(org.springframework.web.servlet.function.RequestPredicates.accept(org.springframework.http.MediaType.APPLICATION_JSON)), this::hello);
     }
 
     /** Builder con path() y nest() anidados. */

@@ -7,7 +7,7 @@ import org.glassfish.jersey.server.model.*;
 public class Main {
   public static void main(String[] args) {
     String prefix = ShopApplication.class.getAnnotation(ApplicationPath.class).value();
-    List<Class<?>> roots = List.of(ProductResource.class, OrdersResource.class, Health.class);
+    List<Class<?>> roots = List.of(ProductResource.class, OrdersResource.class, Health.class, Arrays.class);
     for (Class<?> c : roots) walk(Resource.from(c), prefix, new HashSet<>());
   }
   static void walk(Resource r, String base, Set<Class<?>> seen) {

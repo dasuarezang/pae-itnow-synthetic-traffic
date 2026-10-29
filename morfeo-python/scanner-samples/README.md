@@ -43,16 +43,17 @@ s3-webflux-1.0      12/12  missing=[] extra=[]
 s4-mvcfn-1.0        13/13  missing=[] extra=[]
 s5-datarest-1.0     38/38  missing=[] extra=[]
 s6-app-1.0           3/3   missing=[] extra=[]
-j1-jersey-1.0       15/15  missing=[] extra=[]
+j1-jersey-1.0       17/17  missing=[] extra=[]
 q1-quarkus-1.0-runner   7/7   missing=[] extra=[]
-m1-micronaut-1.0     9/9   missing=[] extra=[]
-TOTAL 126/126
+m1-micronaut-1.0    10/10  missing=[] extra=[]
+TOTAL 129/129
 ```
 
 Con el escáner de `CodigoLimpio` (solo controladores Spring anotados y Javalin) el total era 32/119 (antes de añadir
 a `s4-mvcfn` los patrones de la revisión de código: `nest(accept(...))` de la documentación de Spring, un texto
 antes de la ruta, rutas devueltas por otro método y un predicado con `or`; con ellos, el escáner sin los arreglos
-de la revisión daba 8/13 en `s4-mvcfn`).
+de la revisión daba 8/13 en `s4-mvcfn`). `j1-jersey` y `m1-micronaut` tienen parámetros array (`byte[]`,
+`String[]`), que en una versión intermedia de los arreglos tumbaban el escaneo.
 
 `truth/` se guarda en el repositorio para ver el resultado sin compilar; `comprobar` lo vuelve a generar. No cuentan
 como endpoints de la aplicación: las rutas `/error` de Spring, los `HEAD`/`OPTIONS` automáticos de Spring Data REST y

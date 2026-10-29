@@ -43,9 +43,39 @@ def test_or_predicate_gives_both_routes(fn: dict[str, Any]) -> None:
     assert {"GET /a", "GET /b"} <= set(by_id(fn))
 
 
+def test_a_predicate_with_two_texts_takes_both(fn: dict[str, Any]) -> None:
+    # route().GET("/p1", param("k", "v"), h): "k" and "v" belong to param()
+    ids = set(by_id(fn))
+    assert "GET /p1" in ids
+    assert "GET /k" not in ids and "GET /v" not in ids
+
+
+def test_a_chain_of_five_mounted_methods(fn: dict[str, Any]) -> None:
+    assert "GET /a/b/c/d/e" in set(by_id(fn))
+
+
+def test_a_method_that_calls_itself_keeps_its_route(fn: dict[str, Any]) -> None:
+    assert "GET /rec" in set(by_id(fn))
+
+
+def test_an_inherited_method_mounted_with_a_prefix(fn: dict[str, Any]) -> None:
+    ids = set(by_id(fn))
+    assert "GET /v9/b9" in ids and "GET /b9" not in ids
+
+
+def test_or_predicate_in_the_builder(fn: dict[str, Any]) -> None:
+    assert {"GET /g1", "GET /g2"} <= set(by_id(fn))
+
+
+def test_a_route_from_a_field_is_not_an_earlier_text(fn: dict[str, Any]) -> None:
+    assert not any("hello" in i for i in by_id(fn))
+    assert any("fromField" in w and "tiempo de ejecución" in w for w in fn["warnings"])
+
+
 def test_functional_regressions_have_exactly_these_routes(fn: dict[str, Any]) -> None:
-    assert set(by_id(fn)) == {"GET /person/{id}", "GET /person", "POST /person", "GET /three", "GET /v1/items",
-                              "GET /a", "GET /b"}
+    assert set(by_id(fn)) == {"GET /person/{id}", "GET /person", "POST /person", "GET /three", "GET /p1",
+                              "GET /v1/items", "GET /a/b/c/d/e", "GET /rec", "GET /v9/b9", "GET /a", "GET /b",
+                              "GET /g1", "GET /g2"}
 
 
 @pytest.fixture(scope="module")
@@ -60,7 +90,20 @@ def test_a_documented_body_is_still_the_body(rs: dict[str, Any]) -> None:
 
 
 def test_overloads_with_the_same_arity_are_two_endpoints(rs: dict[str, Any]) -> None:
-    assert {"GET /res/a/{id}", "GET /res/b/{n}"} <= set(by_id(rs))
+    assert {"GET /res/a/{id}", "GET /res/b/{n}", "GET /res/o", "GET /res/s"} <= set(by_id(rs))
+
+
+def test_array_parameters(rs: dict[str, Any]) -> None:
+    eps = by_id(rs)
+    assert eps["POST /res/bytes"]["body"]["java_type"] == "byte[]"
+    assert {(p["name"], p["in"]) for p in eps["GET /res/tags"]["params"]} == {("tag", "query")}
+
+
+def test_jersey_multipart_parts_are_form_parameters(rs: dict[str, Any]) -> None:
+    up = by_id(rs)["POST /res/up"]
+    assert up["body"] is None
+    assert {(p["name"], p["in"]) for p in up["params"]} == {("file", "form"), ("name", "form")}
+    assert up["consumes"] == ["multipart/form-data"]
 
 
 @pytest.fixture(scope="module")
@@ -72,6 +115,10 @@ def test_micronaut_several_uris_with_one_consumes(mn: dict[str, Any]) -> None:
     eps = by_id(mn)
     assert {"POST /mn/a", "POST /mn/b"} <= set(eps)
     assert eps["POST /mn/a"]["consumes"] == ["application/json"]
+
+
+def test_micronaut_array_parameter(mn: dict[str, Any]) -> None:
+    assert {(p["name"], p["in"]) for p in by_id(mn)["GET /mn/tags"]["params"]} == {("tag", "query")}
 
 
 def test_micronaut_several_consumes_are_one_endpoint(mn: dict[str, Any]) -> None:
