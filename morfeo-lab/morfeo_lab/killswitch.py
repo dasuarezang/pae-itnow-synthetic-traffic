@@ -74,8 +74,13 @@ def read_marker(kube: Kube, ns: str) -> dict | None:
 
 
 def clear_marker(kube: Kube, ns: str):
-    """Before a scenario starts: a kill of an earlier test is not a kill of this one."""
-    kube.kubectl("delete", "configmap", MARKER, "-n", ns, "--ignore-not-found", capture=True, quiet=True, check=False)
+    """Before a scenario starts: a kill of an earlier test is not a kill of this one. If it cannot be removed, a crash
+    of this test could be reported as a kill: say so."""
+    res = kube.kubectl("delete", "configmap", MARKER, "-n", ns, "--ignore-not-found", capture=True, quiet=True,
+                       check=False)
+    if res.returncode != 0:
+        warn(f"Could not remove the mark of an earlier kill ({MARKER} in {ns}): a generator that fails in this test "
+             "may be reported as killed")
 
 
 def killed(kube: Kube, ns: str) -> Killed | None:

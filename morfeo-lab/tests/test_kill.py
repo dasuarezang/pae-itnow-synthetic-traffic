@@ -50,6 +50,14 @@ class FakeApi:
 
 
 class Killer(unittest.TestCase):
+    def test_a_job_that_could_not_be_deleted_is_reported(self):
+        api = FakeApi([gen_pod("g0")])
+        real = api.call
+        api.call = lambda m, p, b=None: (403, {}) if "/jobs/" in p else real(m, p, b)
+        res = script.Killer(api, "gens").kill()
+        self.assertEqual(res["jobs_failed"], ["morfeo-r1-demo"])
+        self.assertIn("may start generators again", script.done_page(res).decode())
+
     def test_marks_then_orphans_the_jobs_then_kills_the_pods_without_grace(self):
         api = FakeApi([gen_pod("g0"), gen_pod("g1")])
         res = script.Killer(api, "gens", clock=lambda: 100.0).kill("grafana")
@@ -116,6 +124,21 @@ class Page(unittest.TestCase):
         self.assertIn("JMeter killed", body)
         self.assertEqual(len(self.deleted()), 1)
 
+    def request(self, path, headers):
+        req = urllib.request.Request(self.base + path, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.read().decode()
+
+    def test_only_a_navigation_from_grafana_or_by_hand_kills_with_one_click(self):
+        for headers in ({"Sec-Fetch-Site": "cross-site"},            # another website (an <img> or a link)
+                        {"Sec-Purpose": "prefetch;prerender"},          # the browser guessing the next page
+                        {"Purpose": "prefetch"}):
+            body = self.request("/kill?now=1", headers)
+            self.assertIn("KILL JMETER NOW", body, headers)            # the page that asks first
+            self.assertEqual(self.deleted(), [], headers)
+        self.assertIn("JMeter killed", self.request("/kill?now=1", {"Sec-Fetch-Site": "same-site"}))
+        self.assertEqual(len(self.deleted()), 1)
+
     def test_health_and_metrics(self):
         self.assertEqual(self.get("/healthz"), (200, "ok"))
         self.assertIn("morfeo_kill_requested_seconds", self.get("/metrics")[1])
@@ -147,6 +170,24 @@ class RunNotices(unittest.TestCase):
         self.assertEqual([c.args[0] for c in r.kube.try_json.call_args_list], ["pods"])
 
 
+class KilledWhileStartingOrCollecting(unittest.TestCase):
+    def test_generators_killed_while_starting_do_not_wait_for_the_start_timeout(self):
+        k = mock.Mock()
+        k.try_json.side_effect = lambda *a: {"items": []} if a[0] == "pods" else {"data": {"by": "grafana"}}
+        with self.assertRaises(killswitch.Killed):
+            generators.wait_generators(k, "ns", "job", 2, 300, mock.Mock())
+
+    def test_an_error_while_the_marker_exists_is_a_kill(self):
+        from morfeo_lab.run import as_kill
+        k = mock.Mock()
+        k.try_json.return_value = {"data": {"by": "terminal", "at": "5"}}
+        kill = as_kill(LabError("exec failed: pod not found"), k, "ns")
+        self.assertIsInstance(kill, killswitch.Killed)
+        self.assertEqual(kill.by, "terminal")
+        k.try_json.return_value = None   # no marker: a real error stays an error
+        self.assertIsNone(as_kill(LabError("exec failed"), k, "ns"))
+
+
 class Deployed(unittest.TestCase):
     def test_the_button_lives_apart_and_may_only_touch_the_generators(self):
         cm, rest = killswitch.manifests(LAB, kube.Kube(LAB), "gen:1")
@@ -168,8 +209,9 @@ class Deployed(unittest.TestCase):
 
     def test_kind_publishes_the_button_and_prometheus_scrapes_it(self):
         kind = yaml.safe_load(kube.render("kind/cluster.yaml.j2", cluster=LAB["cluster"]))
-        ports = {m["containerPort"]: m["hostPort"] for m in kind["nodes"][0]["extraPortMappings"]}
-        self.assertEqual(ports[killswitch.NODE_PORT], LAB["cluster"]["ports"]["kill"])
+        ports = {m["containerPort"]: m for m in kind["nodes"][0]["extraPortMappings"]}
+        self.assertEqual(ports[killswitch.NODE_PORT]["hostPort"], LAB["cluster"]["ports"]["kill"])
+        self.assertEqual(ports[killswitch.NODE_PORT]["listenAddress"], "127.0.0.1")   # not the LAN
         stack = kube.render("monitoring/stack.yaml.j2", ns=NS, mon=LAB["monitoring"], pools=True, persistent=False,
                             dashboards_hash="x", config_hash="y")
         self.assertIn(f"{NS['app']}, {NS['generators']}, {NS['monitoring']}", stack)

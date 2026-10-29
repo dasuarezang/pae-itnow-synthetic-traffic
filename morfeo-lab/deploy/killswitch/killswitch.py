@@ -13,9 +13,15 @@ Killing, in this order and without waiting for anything:
   1. the ConfigMap `morfeo-kill` in the generators namespace says who killed what and when: the `morfeo-lab run` that
      follows the test reads it to tell a kill from a crash;
   2. the Jobs of the generators are deleted leaving their pods (orphan): no controller starts a new one;
-  3. every generator pod is deleted with a grace period of 0: the kubelet kills JMeter (SIGKILL) at once.
+  3. every generator pod is deleted with a grace period of 0: the pod object goes at once and the kubelet stops
+     JMeter within about 2 s (its shortest grace).
 Unlike `Stop the test`, no request in progress is waited for, and the results of the test are lost: they live inside
 the pods. Only the standard library: the generator image has Python and nothing else is needed.
+
+A kill is a GET with a side effect (one click from Grafana), so it is only done for a browser navigation from the
+same site (Grafana on localhost) or typed by hand, never for another website (`Sec-Fetch-Site: cross-site`) or a
+browser prefetch or prerender (`Sec-Purpose`/`Purpose`): those get the page that asks first. kind publishes the port
+on 127.0.0.1 only.
 """
 from __future__ import annotations
 
@@ -87,8 +93,9 @@ class Killer:
             jobs = sorted({lb["job-name"] for lb in labels if lb.get("job-name")})
             self._mark(t0, by, tests, [p["metadata"]["name"] for p in pods])
             with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as ex:
-                list(ex.map(lambda j: self.api.call(
-                    "DELETE", f"/apis/batch/v1/namespaces/{self.ns}/jobs/{j}", {"propagationPolicy": "Orphan"}), jobs))
+                job_codes = list(ex.map(lambda j: self.api.call(
+                    "DELETE", f"/apis/batch/v1/namespaces/{self.ns}/jobs/{j}", {"propagationPolicy": "Orphan"})[0],
+                    jobs))
             with ThreadPoolExecutor(max_workers=len(pods)) as ex:
                 codes = list(ex.map(lambda p: self.api.call(
                     "DELETE", f"/api/v1/namespaces/{self.ns}/pods/{p['metadata']['name']}",
@@ -96,8 +103,10 @@ class Killer:
             for run, scenario in tests:
                 self.kills[(run, scenario, by)] = t0
         failed = sum(1 for c in codes if c not in (200, 202, 404))
-        return {"killed": len(pods) - failed, "failed": failed, "tests": [list(t) for t in tests],
-                "ms": round((self.clock() - t0) * 1000)}
+        # a Job left behind could start its pods again: say so
+        jobs_failed = [j for j, c in zip(jobs, job_codes) if c not in (200, 202, 404)]
+        return {"killed": len(pods) - failed, "failed": failed, "jobs_failed": jobs_failed,
+                "tests": [list(t) for t in tests], "ms": round((self.clock() - t0) * 1000)}
 
     def _mark(self, at: float, by: str, tests, pods):
         body = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": MARKER, "namespace": self.ns},
@@ -148,8 +157,8 @@ def form_page(killer: Killer) -> bytes:
     labels = [p["metadata"].get("labels", {}) for p in pods]
     tests = sorted({(lb.get("morfeo.io/run", "?"), lb.get("morfeo.io/scenario", "?")) for lb in labels})
     return page("Kill JMeter", f"<h1>&#9888; Emergency: kill JMeter</h1><p>Running: {tests_text(tests)}, "
-                               f"{len(pods)} generator pod(s).</p><p>Kills them at once: the load stops in about a "
-                               "second, requests in progress are cut and <b>the results of this test are lost</b>. "
+                               f"{len(pods)} generator pod(s).</p><p>Kills them at once: the load stops within about "
+                               "2 seconds, requests in progress are cut and <b>the results of this test are lost</b>. "
                                "To stop keeping the results, use <i>Stop the test</i> instead.</p>"
                                "<form method=post action=/kill><button autofocus>KILL JMETER NOW</button></form>")
 
@@ -160,6 +169,9 @@ def done_page(res: dict) -> bytes:
                                    "killed.</p>")
     extra = (f"<p>{res['failed']} pod(s) could not be deleted: <code>morfeo-lab kill</code> from a terminal.</p>"
              if res.get("failed") else "")
+    if res.get("jobs_failed"):
+        extra += (f"<p>The job(s) {html.escape(', '.join(res['jobs_failed']))} could not be deleted and may start "
+                  "generators again: <code>morfeo-lab kill</code> from a terminal.</p>")
     return page("JMeter killed", f"<h1>&#9888; JMeter killed</h1><p>{res['killed']} generator pod(s) of "
                                  f"{tests_text(res['tests'])} killed in {res['ms']} ms. The load has stopped.</p>"
                                  f"{extra}<p>The results of this test are lost; the terminal that ran it says so and "
@@ -177,7 +189,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _trusted(self) -> bool:
+        """A navigation by the user: from the same site (the button in Grafana on localhost), typed by hand, or a tool
+        without these headers (curl). Never another website or a prefetch."""
+        purpose = (self.headers.get("Sec-Purpose") or self.headers.get("Purpose") or "").lower()
+        if "prefetch" in purpose or "prerender" in purpose:
+            return False
+        return (self.headers.get("Sec-Fetch-Site") or "none").lower() in ("same-origin", "same-site", "none")
+
     def _kill(self):
+        if not self._trusted():   # the page that asks first: its own button is same-origin
+            self._send(200, form_page(self.killer))
+            return
         try:
             self._send(200, done_page(self.killer.kill("grafana")))
         except Exception as e:   # the page must say it, never hang
