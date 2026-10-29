@@ -68,6 +68,10 @@ class Jars:
     quarkus: Path  # uber-jar de Quarkus: Main-Class del framework, clases generadas y recursos del framework
     quarkus_fast: Path  # quarkus-app/quarkus-run.jar con la aplicación en quarkus-app/app/
     micronaut: Path  # Micronaut, jar plano con application.yml
+    regress_fn: Path  # rutas funcionales que se perdían o salían mal (revisión de analyzer-spring)
+    regress_rs: Path  # Jakarta REST: cuerpo con anotación de documentación y sobrecargas
+    regress_mn: Path  # Micronaut: varias URIs y varios consumes
+    regress_jersey: Path  # Spring Boot con Jersey: context-path y spring.jersey.application-path
 
 
 @pytest.fixture(scope="session")
@@ -138,6 +142,24 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
     mn = _javac(tmp / "mn", _sources(FIXTURES / "micronautapp"), "-parameters", "-g", classpath=stubs)
     mn_entries = _tree(mn, "") | {"application.yml": (resources / "micronaut" / "application.yml").read_bytes(),
                                   "META-INF/MANIFEST.MF": _manifest(Main_Class="com.example.mn.Application")}
+    regress = FIXTURES / "regress"
+
+    def regress_boot(name: str, src: str, start: str, libs: tuple[str, ...], props: Path | None = None) -> Path:
+        entries = _tree(_javac(tmp / f"regress-{src}", _sources(regress / src), "-parameters", "-g", classpath=stubs),
+                        "BOOT-INF/classes/")
+        if props is not None:
+            entries["BOOT-INF/classes/application.properties"] = props.read_bytes()
+        entries["BOOT-INF/lib/stubs.jar"] = stubs_jar.read_bytes()
+        for lib in libs:
+            entries[f"BOOT-INF/lib/{lib}"] = empty.read_bytes()
+        entries["META-INF/MANIFEST.MF"] = _manifest(Main_Class="org.springframework.boot.loader.launch.JarLauncher",
+                                                    Start_Class=start)
+        return _zip(tmp / name, entries)
+
+    def regress_plain(name: str, src: str, main: str) -> Path:
+        classes = _javac(tmp / f"regress-{src}", _sources(regress / src), "-parameters", "-g", classpath=stubs)
+        return _zip(tmp / name, _tree(classes, "") | {"META-INF/MANIFEST.MF": _manifest(Main_Class=main)})
+
     return Jars(
         stubs_classes=stubs,
         spring_classes=variants["full"],
@@ -154,4 +176,10 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
         quarkus=_zip(tmp / "bank-runner.jar", quarkus_entries),
         quarkus_fast=fast / "quarkus-run.jar",
         micronaut=_zip(tmp / "cards-mn.jar", mn_entries),
+        regress_fn=regress_boot("regress-fn.jar", "fn", "com.example.regress.fn.Routes", ("spring-webmvc-6.2.1.jar",)),
+        regress_rs=regress_plain("regress-rs.jar", "rs", "com.example.regress.rs.Main"),
+        regress_mn=regress_plain("regress-mn.jar", "mn", "com.example.regress.mn.Application"),
+        regress_jersey=regress_boot("regress-jersey.jar", "jersey", "com.example.regress.jersey.JerseyApplication",
+                                    ("spring-boot-starter-jersey-3.5.16.jar", "jersey-server-3.1.9.jar"),
+                                    resources / "jersey" / "application.properties"),
     )

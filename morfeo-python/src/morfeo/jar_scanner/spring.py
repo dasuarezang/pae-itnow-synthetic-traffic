@@ -208,12 +208,17 @@ def binder_rules(classes: Iterable[ClassFile]) -> BinderRules:
     return rules
 
 
+_MAX_ANCESTORS = 64
+
+
 def ancestors(cls: ClassFile, load: ClassLoader) -> list[tuple[ClassFile, dict[str, JavaType]]]:
     """Superclases e interfaces cargables, con las variables de tipo ya ligadas."""
     out: list[tuple[ClassFile, dict[str, JavaType]]] = []
     seen: set[str] = {cls.this_class}
 
-    def visit(c: ClassFile, bindings: dict[str, JavaType]) -> None:
+    def visit(c: ClassFile, bindings: dict[str, JavaType], depth: int = 0) -> None:
+        if depth > _MAX_ANCESTORS:   # a jar with an endless chain of classes must not exhaust the stack
+            return
         sig = None
         if c.signature:
             try:
@@ -236,7 +241,7 @@ def ancestors(cls: ClassFile, load: ClassLoader) -> list[tuple[ClassFile, dict[s
                 continue
             b = type_bindings(sc, st)
             out.append((sc, b))
-            visit(sc, b)
+            visit(sc, b, depth + 1)
 
     visit(cls, {})
     return out

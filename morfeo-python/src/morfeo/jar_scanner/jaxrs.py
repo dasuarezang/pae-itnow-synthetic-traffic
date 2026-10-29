@@ -91,6 +91,10 @@ for _simple, _where in (("RestPath", "path"), ("RestQuery", "query"), ("RestHead
                         ("RestCookie", "cookie"), ("RestForm", "form"), ("PartType", None)):
     PARAMS[_REST + _simple] = _where
 _MATRIX = _names("MatrixParam") | {_REST + "RestMatrix"}
+# Anotaciones de parámetro que inyectan algo que no viene del cuerpo. Las demás (documentación OpenAPI o Swagger,
+# @Nonnull, validación…) no cambian que el parámetro sin anotar de @PathParam y compañía sea el cuerpo.
+NOT_BODY = {"io.dropwizard.auth.Auth", "io.quarkus.security.identity.SecurityIdentity",
+            "org.jboss.resteasy.annotations.Suspend", "jakarta.inject.Named", "javax.inject.Named"}
 
 # Tipos que el framework inyecta desde la infraestructura, no desde la petición
 IGNORED_TYPES = {f"{p}{t}" for p in _PKGS for t in (
@@ -225,9 +229,8 @@ class JaxRsScanner:
                 self._add(e, name, PARAMS[where_ann.type_name], t, anns)
             elif fallback and fallback in variables:   # Quarkus REST: nombre igual que la variable de la ruta
                 self._add(e, fallback, "path", t, anns)
-            elif any(n.startswith(("jakarta.", "javax.", "io.", "org.")) and not n.startswith(
-                    ("jakarta.validation.", "javax.validation.")) for n in names):
-                continue   # @Valid aparte, cualquier otra anotación del framework (@Auth…) no viene del cuerpo
+            elif names & NOT_BODY:
+                continue   # @Auth y compañía: lo inyecta el framework, no viene del cuerpo
             else:
                 self._body(e, t, anns)
 
@@ -279,13 +282,18 @@ def _field_type(descriptor: str) -> JavaType:
 
 
 def application_prefix(scanner: JaxRsScanner, config: AppConfig, warnings: list[str]) -> str:
-    """Prefijo de todos los recursos: ``quarkus.http.root-path`` más ``@ApplicationPath`` o ``quarkus.rest.path``."""
+    """Prefijo de todos los recursos: ``quarkus.http.root-path`` más ``@ApplicationPath`` o ``quarkus.rest.path``.
+
+    Spring Boot con Jersey (spring-boot-starter-jersey): ``server.servlet.context-path`` más
+    ``spring.jersey.application-path``, que manda sobre ``@ApplicationPath`` si está."""
     parts = []
-    for key in ("quarkus.http.root-path",):
+    for key in ("quarkus.http.root-path", "server.servlet.context-path"):
         if config.get(key):
             parts.append(_resolved(config, key, warnings))
     app_path = scanner.application_path()
-    if app_path:
+    if config.get("spring.jersey.application-path"):
+        parts.append(_resolved(config, "spring.jersey.application-path", warnings))
+    elif app_path:
         parts.append(app_path)
     else:
         for key in ("quarkus.rest.path", "quarkus.resteasy-reactive.path", "quarkus.resteasy.path"):
