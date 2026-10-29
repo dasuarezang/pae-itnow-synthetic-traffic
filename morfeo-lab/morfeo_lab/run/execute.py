@@ -17,6 +17,7 @@ from ..cluster import ensure_lab_images
 from ..config import Target, client_properties
 from ..console import LIVE, dim, info, kv, ok, step, task, warn
 from ..deploy import app_pods, reset_data, restart_app, wait_ready
+from ..dashboard import JMETER, SERVER
 from ..errors import LabError
 from ..images import Images, generator_image
 from ..kube import Kube, render
@@ -56,12 +57,14 @@ def prometheus(lab: dict, kube: Kube):
         yield prom   # outside the try: errors of the run itself must not be swallowed here
 
 
-def grafana_link(lab: dict, run_id: str, slug: str, t0: float, t1: float) -> str | None:
+def grafana_link(lab: dict, run_id: str, slug: str, t0: float, t1: float, view=SERVER) -> str | None:
+    """A Grafana view (dashboard.SERVER or dashboard.JMETER) of one scenario of a run."""
     mon = lab["monitoring"]
     if not (mon["enabled"] and mon["grafana"]):
         return None
     base = mon.get("grafana_url") or f"http://localhost:{lab['cluster']['ports']['grafana']}"
-    return (f"{base.rstrip('/')}/d/morfeo-load-tests/load-tests?orgId=1&var-run={run_id}&var-scenario={slug}"
+    uid, page, _ = view
+    return (f"{base.rstrip('/')}/d/{uid}/{page}?orgId=1&var-run={run_id}&var-scenario={slug}"
             f"&from={int(t0 * 1000)}&to={int(t1 * 1000)}")
 
 
@@ -203,10 +206,12 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
                     tick += 1
                     tk.detail = fmt_duration(time.time() - waited)
         in_parallel(lambda g: g.touch(".go", check=True), gens[1:])
-        live = grafana_link(lab, run_id, s.slug, t_start - 60, t_start + (planned or 600) + 60) if prom else None
+        window = (t_start - 60, t_start + (planned or 600) + 60)
+        live = grafana_link(lab, run_id, s.slug, *window) if prom else None
         ok("Test running")
         if live:
             kv("Live view", live)
+            kv("JMeter view", grafana_link(lab, run_id, s.slug, *window, view=JMETER))
         auto = AutoStop(autostop) if autostop else None
         kv("Stop", f"Ctrl+C · {cmd_name()} stop" + (f" · {stop_page.url}" if stop_page else ""))
         kv("Autostop", auto.describe() if auto else "off")
