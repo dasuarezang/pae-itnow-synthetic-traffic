@@ -38,9 +38,11 @@ def pod(name: str, phase: str) -> dict:
 
 
 class Roster(unittest.TestCase):
-    def roster(self, answers):
+    def roster(self, answers, marker=None):
+        """`answers`: what listing the pods returns, call by call; `marker`: the kill ConfigMap, if any."""
         kube = mock.Mock()
-        kube.try_json.side_effect = answers
+        pods = iter(answers)
+        kube.try_json.side_effect = lambda *a: next(pods) if a[0] == "pods" else marker
         return generators.Roster(kube, "ns", "job", {"g0", "g1"})
 
     def test_failed_pod_is_noticed_at_once(self):

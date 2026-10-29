@@ -134,6 +134,9 @@ morfeo-lab open                        # open the results page of the last run
    `config/lab.yaml`). Grafana marks the first server error and the stop on every chart, and the report says who
    stopped it and why, the first server error (endpoint, code, the client and session that got it), every endpoint
    with server errors, and the application's log around the first error.
+   **Killing a test** is the emergency option: the red **KILL JMETER** button next to Stop in Grafana (one click, served
+   from inside the cluster on `http://localhost:7072/kill`) or `morfeo-lab kill` kills the generators at once. The load
+   stops in about a second, nothing is waited for, and the results of that test are lost.
 5. **`open`** shows the results; `open grafana` the live dashboards. `report <folder>` rebuilds the pages from the raw
    data (for instance after changing the objectives), and `compare <run> <run>` puts two runs side by side.
 
