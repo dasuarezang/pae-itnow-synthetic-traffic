@@ -200,7 +200,8 @@ def timeline(w=24):
     def rows(prefix, color, text):
         return {"matcher": {"id": "byRegexp", "options": f"^{prefix}.*"},
                 "properties": [prop("mappings", [{"type": "value",
-                                                  "options": {"1": {"text": text, "color": color, "index": 0}}}])]}
+                                                  "options": {"1": {"text": text, "color": color, "index": 0}}}]),
+                               fixed(color)]}
     sub = "[$__interval:]"
     return {
         "_w": w, "type": "state-timeline", "title": "Timeline", "datasource": DS,
@@ -211,8 +212,10 @@ def timeline(w=24):
         "fieldConfig": {
             "defaults": {"custom": {"fillOpacity": 85, "lineWidth": 0, "insertNulls": False, "spanNulls": False,
                                     "hideFrom": {"legend": False, "tooltip": False, "viz": False}},
+                         # the state timeline paints with the threshold colour, not the mapping's: a transparent
+                         # base drew the running scenario as a black bar
                          "color": {"mode": "thresholds"},
-                         "thresholds": {"mode": "absolute", "steps": thresholds("transparent")},
+                         "thresholds": {"mode": "absolute", "steps": thresholds(C_OK)},
                          "mappings": [{"type": "value",
                                        "options": {"1": {"text": "running", "color": C_OK, "index": 0}}}],
                          "noValue": "No test in this time range"},
