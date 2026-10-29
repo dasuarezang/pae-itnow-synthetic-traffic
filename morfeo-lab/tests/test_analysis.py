@@ -5,6 +5,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import jsonschema
@@ -137,6 +138,87 @@ class Summary(Folder):
         synth.write_jtl(self.tmp / "raw", seed=8, generator=1)
         one = analysis.load_jtl(self.tmp / "raw")
         self.assertEqual(set(one["generator"].unique()), {0, 1})
+
+
+class Failure(Folder):
+    """Where the server started to fail: the synthetic run answers 503 at the highest level (80 users)."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = synth.scenario_of(self.tmp)
+        synth.write_jtl(self.tmp / "raw")
+        self.df = analysis.load_jtl(self.tmp / "raw")
+        bad = self.df[self.df["code"] == "503"]
+        self.first = bad.loc[(bad["ts"] + bad["elapsed"] / 1000.0).idxmin()]
+        self.first_end = float(self.first["ts"] + self.first["elapsed"] / 1000.0)
+        self.stop = {"by": "autostop", "reason": "too many 503", "at": self.first_end + 12, "endpoint": None,
+                     "code": "503", "window": None}
+
+    def write_app_files(self):
+        """The traffic log with the failing request of a session, and the console output of the replica."""
+        app = self.tmp / "app" / "replicas"
+        app.mkdir(parents=True)
+        method, _, path = str(self.first["label"]).partition(" ")
+        path = path.replace("{id}", "7")
+
+        def line(t, status, p=path, m=method):
+            ts = datetime.fromtimestamp(t, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+            return json.dumps({"ts_end": ts, "method": m, "path": p, "status": status, "latency_ms": 3.0,
+                               "client_id": "user_042", "session_id": "sess-1"})
+        lines = [line(self.first_end - 4, 200, "/api/saldo/7", "GET"), line(self.first_end - 2, 400, "/api/ingreso", "POST"),
+                 line(self.first_end, 503)]
+        (app / "app-0--trafico.json").write_text("\n".join(lines * 10) + "\n", encoding="utf-8")
+        stamp = datetime.fromtimestamp(self.first_end, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        old = datetime.fromtimestamp(self.first_end - 600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        (self.tmp / "app" / "app-0.stdout.log").write_text(
+            f"{old}  INFO 1 --- [main] started\n"
+            f"{stamp} ERROR 1 --- [exec-3] HikariPool-1 - Connection is not available, request timed out\n"
+            "\tat com.zaxxer.hikari.pool.HikariPool.createTimeoutException(HikariPool.java:686)\n", encoding="utf-8")
+        return {"trafico.json": ["replicas/app-0--trafico.json"]}
+
+    def test_first_error_and_endpoints(self):
+        sm = finalize(self.tmp, synth.meta_of(self.s, stop=self.stop, interrupted=True), {}, quiet=True)
+        f = sm["failure"]
+        self.assertEqual(f["first"]["code"], "503")
+        self.assertEqual(f["first"]["endpoint"], str(self.first["label"]))
+        self.assertAlmostEqual(f["first"]["at_epoch"], self.first_end, places=3)
+        self.assertEqual(f["stop"]["by"], "autostop")
+        self.assertAlmostEqual(f["stop"]["at_s"] - f["first"]["at_s"], 12, delta=0.2)
+        self.assertEqual(sum(e["server_errors"] for e in f["endpoints"]), sm["overall"]["failed_requests"])
+        self.assertTrue(any(e["first"] for e in f["endpoints"]))
+        self.assertGreater(f["before_stop"]["requests"], 0)
+        jsonschema.Draft202012Validator(SCHEMA).validate(sm)
+
+    def test_what_the_same_user_did_before(self):
+        from morfeo_lab.analysis import failure
+        late = self.df[~((self.df["code"] == "503") & (self.df["ts"] < self.first["ts"] + 10))]   # errors from 10 s on
+        f = failure.analyze(late, synth.START, None, None, synth.meta_of(self.s)["labels"])
+        before = f["first"]["before_in_thread"]
+        self.assertTrue(before)
+        self.assertLess(before[-1]["at_s"], f["first"]["at_s"])
+
+    def test_session_and_application_log(self):
+        files = self.write_app_files()
+        meta = synth.meta_of(self.s, stop=self.stop, interrupted=True, traffic_log={"files": files})
+        sm = finalize(self.tmp, meta, {}, quiet=True)
+        sess = sm["failure"]["first"]["session"]
+        self.assertEqual((sess["client_id"], sess["session_id"]), ("user_042", "sess-1"))
+        self.assertEqual(sess["requests"][-1]["status"], 503)
+        app = sm["failure"]["app_log"]
+        text = (self.tmp / app["file"]).read_text("utf-8")
+        self.assertIn("Connection is not available", text)
+        self.assertIn("HikariPool.createTimeoutException", text)   # the stack trace stays with its line
+        self.assertNotIn("started", text)                          # 10 minutes earlier: outside the excerpt
+        self.assertTrue(any("ERROR" in n for n in app["notable"]))
+
+    def test_nothing_failed_nothing_to_say(self):
+        df = self.df[self.df["code"] != "503"]
+        from morfeo_lab.analysis import failure
+        meta = synth.meta_of(self.s)
+        self.assertIsNone(failure.analyze(df, synth.START, None, None, meta["labels"]))
+        stopped = failure.analyze(df, synth.START, None, self.stop, meta["labels"])
+        self.assertIsNone(stopped["first"])
+        self.assertEqual(stopped["stop"]["by"], "autostop")
 
 
 class Keys(unittest.TestCase):

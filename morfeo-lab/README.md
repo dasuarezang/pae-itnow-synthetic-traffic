@@ -125,9 +125,15 @@ morfeo-lab open                        # open the results page of the last run
    duration, endpoints, data files, how many generators it can use, and anything the lab would have to rewrite.
    `validate --json` prints the same for a CI pipeline ([docs/SCENARIOS.md](docs/SCENARIOS.md)).
 4. **`run`** runs each plan in turn: restore the database, start the generators together, follow the test live,
-   collect everything, analyse and write the pages. `Ctrl+C` stops the test cleanly and **keeps the partial
-   results**. Useful options: `--generators N`, `--tag name`, `--fresh` (cold JVM), `--no-reset`, `--baseline <run>`,
-   `--prop name=value`, `--open`.
+   collect everything, analyse and write the pages. Useful options: `--generators N`, `--tag name`, `--fresh` (cold
+   JVM), `--no-reset`, `--baseline <run>`, `--prop name=value`, `--open`, `--no-autostop`.
+   **Stopping a test** keeps the partial results, whichever way it stops: `Ctrl+C` in that terminal,
+   `morfeo-lab stop` from any other one, or the **Stop the test** button in Grafana (it opens
+   `http://localhost:7071/stop`, served by `run` while it runs). The test also **stops by itself** when the server
+   fails: more than 1 % of the requests of the last 10 s are server errors, and at least 3 of them (`autostop` in
+   `config/lab.yaml`). Grafana marks the first server error and the stop on every chart, and the report says who
+   stopped it and why, the first server error (endpoint, code, the client and session that got it), every endpoint
+   with server errors, and the application's log around the first error.
 5. **`open`** shows the results; `open grafana` the live dashboards. `report <folder>` rebuilds the pages from the raw
    data (for instance after changing the objectives), and `compare <run> <run>` puts two runs side by side.
 
@@ -145,7 +151,8 @@ whole lab.
 | `down [--destroy]` | Removes the application and the generators, or the whole lab. |
 | `deploy <application>` | Deploys `targets/<application>.yaml` (`--jar`, `--replicas`, `--restart`). |
 | `validate [plans]` | Checks plans without a cluster (`--show`, `--json`, `--generators`, `--application`). |
-| `run [plans]` | Runs plans and writes the results. |
+| `run [plans]` | Runs plans and writes the results (`--no-autostop` to let the server fail without stopping). |
+| `stop [--reason text]` | Stops the running test from any terminal; the results so far are kept. |
 | `open [run\|history\|grafana]` | Opens results in the browser. |
 | `report <folder>` | Rebuilds the pages from the raw data (`--application` to use other objectives). |
 | `compare <run> <run>…` | Compares runs; the first one is the baseline. |

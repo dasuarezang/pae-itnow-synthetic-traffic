@@ -16,7 +16,7 @@ file only restates them with comments), so a file can contain just the options y
 | `nodes.app`, `nodes.generators` | `1`, `1` | Nodes per pool in a kind cluster. |
 | `image_loader` | `auto` | How images built on this machine reach the cluster: `auto`, `kind`, `docker` (Docker Desktop), `minikube`, `k3s`, `registry`. |
 | `registry` | – | Required with `image_loader: registry` (for example `localhost:5001`). |
-| `ports` | grafana 3000, prometheus 9090, app 7070 | Ports on `localhost` published by kind. |
+| `ports` | grafana 3000, prometheus 9090, app 7070, stop 7071 | Ports on `localhost` published by kind; `stop` is the stop page `run` serves while a test runs. |
 
 ## `namespaces`
 `app`, `generators`, `monitoring` (defaults `morfeo-app`, `morfeo-generators`, `morfeo-monitoring`).
@@ -46,6 +46,12 @@ file only restates them with comments), so a file can contain just the options y
 | `scrape_interval` | `5s` | |
 | `persistent`, `storage`, `retention`, `retention_size` | `true`, `10Gi`, `30d`, `8GB` | History kept by Prometheus (needs a default StorageClass). |
 | `profiling` | `enabled: true`, `event: cpu`, `interval: 20ms`, `chunk: 10s` | Flame graph (`event`: cpu, wall, alloc or lock). |
+
+## `autostop`
+Stops a test by itself when the server fails. `enabled` (true); `window` (10s); `server_error_pct` (1): the share of
+server errors (5xx, no response, failed assertion) in the window above which it stops; `min_errors` (3): with few
+requests per second a single 503 is already more than 1 %, so at least this many are needed. `run --no-autostop` turns
+it off for one run (to look for the saturation point, where 503s are expected).
 
 ## `regression`
 `latency_pct` (15) and `error_rate_pp` (0.5): how much worse than the baseline (`run --baseline`) a scenario may be.

@@ -31,6 +31,7 @@ cluster:
     grafana: 3000      # live view and history
     prometheus: 9090
     app: 7070          # direct access to the application
+    stop: 7071         # stop page of a running test (the stop button in Grafana opens it); served by `run`
 
 namespaces:
   app: morfeo-app
@@ -77,6 +78,16 @@ monitoring:
     event: cpu          # cpu | wall | alloc | lock
     interval: 20ms
     chunk: 10s
+
+# Stop a test by itself when the server fails: more than server_error_pct % of the requests of the
+# last `window` are server errors (5xx, no response, failed assertion), and at least min_errors of them
+# (with few requests per second, one 503 alone is already more than 1 %).
+# `run --no-autostop` turns it off for one run, for example to look for the saturation point.
+autostop:
+  enabled: true
+  window: 10s
+  server_error_pct: 1
+  min_errors: 3
 
 # A scenario that gets worse than a previous run (--baseline) by more than this fails
 regression:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
@@ -12,10 +14,14 @@ import numpy as np
 from .. import analysis, traffic_log
 from ..console import SYM, bold, color, dim
 from ..paths import rel
-from ..units import ms, num
+from ..units import fmt_clock, ms, num
 
 VERDICT_TEXT = {"PASS": "Passed", "FAIL": "Failed", "PASS_WITH_WARNINGS": "Passed with warnings", "ERROR": "Not run"}
 TRAFFIC_FILE = "app/traffic.jsonl"
+APP_EXCERPT = "app/around-first-error.log"
+EXCERPT_BEFORE_S, EXCERPT_AFTER_S, EXCERPT_MAX_LINES = 10.0, 5.0, 400
+_STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d+))?\s*(Z|[+-]\d{2}:?\d{2})?")
+_NOTABLE = re.compile(r"\b(WARN|WARNING|ERROR|FATAL|SEVERE)\b|Exception|Caused by|refused|timed? ?out", re.I)
 
 
 def json_default(o):
@@ -43,6 +49,41 @@ def build_traffic_log(out_dir: Path, meta: dict, t_from: float, t_to: float):
     return traffic_log.to_table(merged)
 
 
+def _stamp(line: str) -> float | None:
+    """The moment at the start of a log line ('2026-10-29T10:15:30.123Z  INFO ...'); without a zone it is UTC, the
+    zone of the pods."""
+    m = _STAMP.match(line)
+    if not m:
+        return None
+    zone = m.group(4) or "+00:00"
+    zone = "+00:00" if zone == "Z" else (zone if ":" in zone else zone[:3] + ":" + zone[3:])
+    frac = (m.group(3) or "0")[:6].ljust(6, "0")
+    try:
+        return datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}.{frac}{zone}").timestamp()
+    except ValueError:
+        return None
+
+
+def app_log_excerpt(out_dir: Path, first: float, until: float) -> dict | None:
+    """The console output of every replica from a little before the first server error until the stop, in one file
+    in time order (lines without a time, such as stack traces, stay after the line they belong to)."""
+    rows: list[tuple[float, int, str]] = []
+    for f in sorted((out_dir / "app").glob("*.stdout.log")):
+        pod = f.name.removesuffix(".stdout.log")
+        when = None
+        for i, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines()):
+            when = _stamp(line) or when
+            if when is not None and first - EXCERPT_BEFORE_S <= when <= until + EXCERPT_AFTER_S:
+                rows.append((when, i, f"{pod} | {line}"))
+    if not rows:
+        return None
+    rows.sort(key=lambda r: (r[0], r[1]))
+    lines = [r[2] for r in rows[:EXCERPT_MAX_LINES]]
+    (out_dir / APP_EXCERPT).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"file": APP_EXCERPT, "lines": len(lines), "truncated": len(rows) > EXCERPT_MAX_LINES,
+            "notable": [ln for ln in lines if _NOTABLE.search(ln)][:20]}
+
+
 def finalize(out_dir: Path, meta: dict, snapshot: dict, *, quiet: bool = False) -> dict:
     """Analysis and every output file of one scenario."""
     df = analysis.load_jtl(out_dir / "raw", meta["stages"])
@@ -53,6 +94,10 @@ def finalize(out_dir: Path, meta: dict, snapshot: dict, *, quiet: bool = False) 
     summary, series = analysis.build(df, meta, snapshot, table, meta.get("profile"))
     if summary.get("traffic_log") and summary["traffic_log"].get("available"):
         summary["traffic_log"]["file"] = TRAFFIC_FILE
+    fail = summary.get("failure")
+    if fail and fail.get("first"):
+        at = fail["first"]["at_epoch"]
+        fail["app_log"] = app_log_excerpt(out_dir, at, max(at, (fail.get("stop") or {}).get("at") or at))
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, default=json_default), encoding="utf-8")
     (out_dir / "app-metrics.json").write_text(json.dumps(snapshot), encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=json_default, ensure_ascii=False),
@@ -116,6 +161,7 @@ def print_summary(sm: dict, out_dir: Path):
         if o["error_rate"]:
             bits.append(f"4xx {num(o['error_rate'] * 100, 2, '%')}")
         print("    " + dim(" · ").join(bits))
+    _print_failure(sm.get("failure"))
     if sm["checks"]:
         print("\n    " + bold("Acceptance criteria"))
         name_w = min(34, max(len(c["name"]) for c in sm["checks"]))
@@ -145,6 +191,31 @@ def print_summary(sm: dict, out_dir: Path):
         print(f"    {dim('Flame graph  ')}  {rel(out_dir / links['flamegraph'])}")
     if links.get("grafana"):
         print(f"    {dim('Grafana      ')}  {links['grafana']}")
+
+
+def _print_failure(f: dict | None):
+    """Who stopped the test and where the server started to fail."""
+    if not f:
+        return
+    print("\n    " + bold("Where it failed"))
+    st = f.get("stop")
+    if st:
+        print(f"      {color('1;31', 'Stopped')} {dim('at ' + fmt_clock(st['at_s']) if st.get('at_s') is not None else '')}"
+              f" · {st['reason']}")
+    first = f.get("first")
+    if first:
+        print(f"      First server error at {fmt_clock(first['at_s'])}: {bold(first['endpoint'])} "
+              f"{first['code']}" + (f" · {first['message'][:60]}" if first.get("message") else ""))
+        sess = first.get("session")
+        if sess and sess.get("session_id"):
+            print(dim(f"      client {sess.get('client_id') or '?'} · session {sess['session_id'][:12]} · "
+                      f"{len(sess['requests'])} requests of that session in the report"))
+    for e in f.get("endpoints", [])[:4]:
+        codes = ", ".join(f"{c} ×{n}" for c, n in e["codes"].items())
+        print(f"      {e['endpoint']:<34} {num(e['server_errors']):>6} server errors  "
+              + dim(f"{codes} · from {fmt_clock(e['first_at_s'])}"))
+    if (f.get("app_log") or {}).get("file"):
+        print(dim(f"      log of the application around it: {f['app_log']['file']}"))
 
 
 def _level(row: dict | None, cap: dict) -> str:
