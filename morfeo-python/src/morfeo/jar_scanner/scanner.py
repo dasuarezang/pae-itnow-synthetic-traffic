@@ -40,6 +40,16 @@ def _context_path(config: AppConfig, warnings: list[str], reactive: bool = False
     return "" if joined == "/" else joined
 
 
+def _guarded(framework: str, warnings: list[str], empty: Any, find: Any, *args: Any) -> Any:
+    """Un detector de endpoints; un operando de bytecode corrupto que no se pudo leer lo deja sin resultados con un
+    aviso, en vez de tumbar el escaneo entero."""
+    try:
+        return find(*args)
+    except ClassFormatError as exc:
+        warnings.append(f"{framework}: bytecode ilegible ({exc}); no se incluyen sus endpoints")
+        return empty
+
+
 def _dedupe(endpoints: list[Endpoint], warnings: list[str]) -> list[Endpoint]:
     kept: dict[str, Endpoint] = {}
     for e in sorted(endpoints, key=lambda x: (x.source_class, x.source_method, x.source_descriptor)):
@@ -88,16 +98,22 @@ def scan_jar(
 
         schemas = SchemaBuilder(jar.load_class)
         config = load_app_config(jar.resource_text)
-        endpoints = find_spring_endpoints(classes, jar.load_class, schemas, config, warnings)
-        endpoints += find_functional_endpoints(classes, jar.load_class, schemas, warnings)
+        endpoints = _guarded("Spring", warnings, [], find_spring_endpoints, classes, jar.load_class, schemas, config,
+                             warnings)
+        endpoints += _guarded("rutas funcionales", warnings, [], find_functional_endpoints, classes, jar.load_class,
+                              schemas, warnings)
         if jar.has_library(DATA_REST_LIBRARY):
-            endpoints += find_data_rest_endpoints(classes, jar.load_class, schemas, config, warnings)
+            endpoints += _guarded("Spring Data REST", warnings, [], find_data_rest_endpoints, classes, jar.load_class,
+                                  schemas, config, warnings)
         if jar.has_library("spring-boot-actuator"):
             warnings.append("la aplicación incluye Spring Boot Actuator: sus endpoints (/actuator/…) no se incluyen")
         if detect_javalin:
-            endpoints += find_javalin_endpoints(classes, jar.load_class, schemas, warnings)
-        jaxrs, jaxrs_prefix = find_jaxrs_endpoints(classes, jar.load_class, schemas, config, warnings)
-        micronaut, micronaut_prefix = find_micronaut_endpoints(classes, jar.load_class, schemas, config, warnings)
+            endpoints += _guarded("Javalin", warnings, [], find_javalin_endpoints, classes, jar.load_class, schemas,
+                                  warnings)
+        jaxrs, jaxrs_prefix = _guarded("Jakarta REST", warnings, ([], ""), find_jaxrs_endpoints, classes,
+                                       jar.load_class, schemas, config, warnings)
+        micronaut, micronaut_prefix = _guarded("Micronaut", warnings, ([], ""), find_micronaut_endpoints, classes,
+                                               jar.load_class, schemas, config, warnings)
 
         reactive = jar.has_library("spring-webflux") and not jar.has_library("spring-webmvc")
         context_path = _context_path(config, warnings, reactive) if apply_context_path and endpoints else ""

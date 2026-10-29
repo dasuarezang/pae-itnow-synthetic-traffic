@@ -72,6 +72,8 @@ class Jars:
     regress_rs: Path  # Jakarta REST: cuerpo con anotación de documentación y sobrecargas
     regress_mn: Path  # Micronaut: varias URIs y varios consumes
     regress_jersey: Path  # Spring Boot con Jersey: context-path y spring.jersey.application-path
+    regress_fn2: Path  # rutas funcionales: de dónde sale el texto, @Bean, ciclos y montajes exponenciales
+    regress_fn2_classes: Path  # sus .class, para fabricar jars corruptos en los tests
 
 
 @pytest.fixture(scope="session")
@@ -179,6 +181,8 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
         regress_fn=regress_boot("regress-fn.jar", "fn", "com.example.regress.fn.Routes", ("spring-webmvc-6.2.1.jar",)),
         regress_rs=regress_plain("regress-rs.jar", "rs", "com.example.regress.rs.Main"),
         regress_mn=regress_plain("regress-mn.jar", "mn", "com.example.regress.mn.Application"),
+        regress_fn2=regress_boot("regress-fn2.jar", "fn2", "com.example.regress.fn2.Texts", ("spring-webmvc-6.2.1.jar",)),
+        regress_fn2_classes=tmp / "regress-fn2",
         regress_jersey=regress_boot("regress-jersey.jar", "jersey", "com.example.regress.jersey.JerseyApplication",
                                     ("spring-boot-starter-jersey-3.5.16.jar", "jersey-server-3.1.9.jar"),
                                     resources / "jersey" / "application.properties"),
