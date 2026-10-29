@@ -35,7 +35,13 @@ GENERATED_MARKERS = ("$$", "_Bean", "_ClientProxy", "_Subclass", "$quarkusrestin
 
 
 def is_generated(cls: ClassFile) -> bool:
-    return bool(cls.access_flags & ACC_SYNTHETIC) or any(m in cls.this_class for m in GENERATED_MARKERS)
+    if cls.access_flags & ACC_SYNTHETIC:
+        return True
+    simple = cls.this_class.rsplit("/", 1)[-1]
+    # "$$" and "$quarkusrestinvoker$" can be anywhere; the rest end the name or a nested part ("Foo_Bean",
+    # "Foo$Definition$Exec"), so that "CoffeeBean" or "Foo$Executor" are application classes
+    return "$$" in simple or "$quarkusrestinvoker$" in simple or any(
+        simple.endswith(m) or f"{m}$" in simple for m in GENERATED_MARKERS if m not in ("$$", "$quarkusrestinvoker$"))
 
 
 def annotation_names(items: Iterable[Annotation]) -> set[str]:
@@ -99,28 +105,49 @@ def handlers(cls: ClassFile, ancestors: list[tuple[ClassFile, dict[str, JavaType
     buscando en la clase y después en sus ancestros, como hace Jakarta REST. Devuelve también el método concreto
     que la implementa, de donde salen los nombres de los parámetros."""
     out: list[tuple[Handler, MemberInfo | None]] = []
-    seen: set[tuple[str, int]] = set()
+    seen: list[tuple[str, tuple[str | None, ...] | None]] = []
     chain = [(cls, {})] + ancestors
     for c, bindings in chain:
         for m in c.methods:
             if m.access_flags & (ACC_STATIC | ACC_BRIDGE | ACC_SYNTHETIC) or m.name.startswith("<"):
                 continue
-            key = (m.name, _arity(m))
-            if key in seen:
+            key = (m.name, _erased_parameters(m, bindings))
+            if any(name == key[0] and _same_parameters(params, key[1]) for name, params in seen):
                 continue
-            decl = next(((o, b, om) for o, b in chain for om in o.methods
-                         if om.name == m.name and _arity(om) == key[1] and annotated(om)), None)
+            decl = next(((o, b, om) for o, b in chain for om in o.methods if om.name == m.name and annotated(om)
+                         and _same_parameters(_erased_parameters(om, b), key[1])), None)
             if decl is None:
                 continue
-            seen.add(key)
-            impl = next((om for om in cls.methods if om.name == m.name and _arity(om) == key[1]
-                         and not om.access_flags & (ACC_BRIDGE | ACC_SYNTHETIC)), None)
+            seen.append(key)
+            impl = next((om for om in cls.methods if om.name == m.name and not om.access_flags & (ACC_BRIDGE | ACC_SYNTHETIC)
+                         and _same_parameters(_erased_parameters(om, {}), key[1])), None)
             out.append((Handler(cls, decl[0], decl[2], decl[1]), impl))
     return out
 
 
-def _arity(m: MemberInfo) -> int:
+def _erased_parameters(m: MemberInfo, bindings: dict[str, JavaType]) -> tuple[str | None, ...] | None:
+    """Tipos de los parámetros sin genéricos (None: una variable de tipo sin ligar, que casa con cualquiera)."""
     try:
-        return len(parse_method_descriptor(m.descriptor)[0])
+        if m.signature:
+            params = parse_method_signature(m.signature).parameters
+        else:
+            params = parse_method_descriptor(m.descriptor)[0]
     except SignatureError:
-        return -1
+        return None
+    return tuple(_erasure(p.substitute(bindings)) for p in params)
+
+
+def _erasure(t: JavaType) -> str | None:
+    if t.kind in ("class", "primitive"):
+        return t.name
+    if t.kind == "array" and t.component() is not None:
+        inner = _erasure(t.component())
+        return inner + "[]" if inner is not None else None
+    return None
+
+
+def _same_parameters(a: tuple[str | None, ...] | None, b: tuple[str | None, ...] | None) -> bool:
+    if a is None or b is None:   # firma ilegible: como antes, basta con el nombre
+        return True
+    return len(a) == len(b) and all(x is None or y is None or x == y or "java.lang.Object" in (x, y)
+                                    for x, y in zip(a, b))

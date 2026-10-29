@@ -31,9 +31,14 @@ def truth(name):
                 for meth in methods:
                     out.add(f"{meth} {path}")
         elif kind == "functional":
-            prefixes = re.findall(r"\[([^\]]*)\]", body.split("(")[0])
-            m = re.search(r"\((\w+) && ([^)]*)\)", body)
-            out.add(f"{m.group(1)} {join(*prefixes, m.group(2))}")
+            # [/person] [Accept: application/json] (GET && /{id}), [/person] POST, ((GET && /a) || (GET && /b))
+            head = body.split("(")[0]
+            prefixes = [p for p in re.findall(r"\[([^\]]*)\]", head) if p.startswith("/")]   # [Accept: …] is no path
+            pairs = re.findall(r"\((\w+) && (/[^)\s]*|)\)", body)
+            if not pairs:   # a method without a path: the route is the prefix itself
+                pairs = [(body.split()[-1], "")]
+            for method, path in pairs:
+                out.add(f"{method} {join(*prefixes, path)}")
         elif kind == "rest-base":
             base = body.strip() if body.strip() != "null" else ""
         elif kind in ("rest", "rest-search"):

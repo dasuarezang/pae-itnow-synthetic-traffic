@@ -12,9 +12,12 @@ El detector recorre el bytecode igual que el de Javalin, sin simular la pila:
 - ``RequestPredicates.GET("/x")`` (y POST, PUT…) deja pendiente un método y una ruta; ``RouterFunctions.route`` o
   ``andRoute`` la convierten en endpoint.
 - ``Builder.GET("/x", handler)`` es un endpoint directo; ``Builder.path("/x", b -> …)`` y
-  ``Builder.nest(path("/x"), b -> …)`` se siguen dentro del lambda con el prefijo.
+  ``Builder.nest(path("/x"), b -> …)`` se siguen dentro del lambda con el prefijo. ``Builder.nest`` con otro
+  predicado (``accept(JSON)``) se sigue sin prefijo.
 - ``RouterFunctions.nest(path("/x"), …)`` y ``andNest`` añaden el prefijo a las rutas declaradas desde ese
-  ``path``.
+  ``path``, también a las que devuelve otro método de la aplicación (``nest(path("/v1"), common())``).
+- Cada predicado consume el texto de su argumento, así que un texto anterior (un ``println``) nunca pasa por ruta.
+- Un predicado con ``or`` (``GET("/a").or(GET("/b"))``) da una ruta por cada lado.
 - Del handler (lambda o method reference, hasta tres niveles de llamadas) se leen ``pathVariable("x")``,
   ``param("x")``/``queryParam("x")`` y ``body(X.class)``/``bodyToMono(X.class)``.
 
@@ -59,6 +62,7 @@ _LAMBDA_FACTORY = "java/lang/invoke/LambdaMetafactory"
 _CONCAT_FACTORY = "java/lang/invoke/StringConcatFactory"
 _MAX_DEPTH = 3
 NOTE = "ruta funcional (RouterFunction)"
+_RETURNS_ROUTES = tuple(f")L{pkg}RouterFunction;" for pkg in PACKAGES)
 
 _PARAM_CALLS = {"pathVariable": "path", "param": "query", "queryParam": "query", "queryParams": "query"}
 _BODY_CALLS = {"body", "bodyToMono", "bodyToFlux"}
@@ -87,8 +91,9 @@ class _State:
     def last_text(self) -> str | None:
         return self.texts[-1] if self.texts else None
 
-    def first_text(self) -> str | None:
-        return self.texts[0] if self.texts else None
+    def take_text(self) -> str | None:
+        """El texto que acaba de cargarse como argumento de una llamada: lo consume."""
+        return self.texts.pop() if self.texts else None
 
     def reset(self) -> None:
         self.texts, self.pending, self.target = [], [], None
@@ -113,7 +118,7 @@ class FunctionalScanner:
     def endpoints(self) -> list[Endpoint]:
         if not any(_api(name) for cls in self.classes for name in cls.constant_pool.class_names()):
             return []
-        nested = self._nested_lambdas()
+        nested = self._nested_lambdas() | self._mounted_methods()
         out: list[Endpoint] = []
         for cls in self.classes:
             for m in cls.methods:
@@ -170,6 +175,19 @@ class FunctionalScanner:
                             last = None
         return found
 
+    def _mounted_methods(self) -> set[tuple[str, str, str]]:
+        """Métodos de la aplicación que devuelven rutas y que otro método monta (``nest(path("/v1"), common())``):
+        se recorren desde donde se montan, con su prefijo, no sueltos."""
+        found: set[tuple[str, str, str]] = set()
+        for cls in self.classes:
+            for m in cls.methods:
+                for ins in self._instructions(cls, m):
+                    if ins.opcode in (INVOKESTATIC, INVOKEVIRTUAL, INVOKEINTERFACE, INVOKESPECIAL):
+                        ref = cls.constant_pool.member_ref(ins.operands[0])
+                        if ref.owner in self.by_name and ref.descriptor.endswith(_RETURNS_ROUTES):
+                            found.add((ref.owner, ref.name, ref.descriptor))
+        return found
+
     # -- rutas ------------------------------------------------------------------
 
     def _scan(self, cls: ClassFile, m: MemberInfo, prefix: str, out: list[Endpoint], depth: int) -> None:
@@ -177,12 +195,13 @@ class FunctionalScanner:
         st = _State()
         routes: list[_Route] = []
 
-        def emit(method: str, path: str | None) -> None:
-            if path is None:
-                self.warnings.append(
-                    f"{cls.name}.{m.name}: ruta funcional {method} construida en tiempo de ejecución; no se incluye")
-            else:
-                routes.append(_Route(self._endpoint(method, cls, m, st.target), path))
+        def emit(*found: tuple[str, str | None]) -> None:
+            for method, path in found:
+                if path is None:
+                    self.warnings.append(
+                        f"{cls.name}.{m.name}: ruta funcional {method} construida en tiempo de ejecución; no se incluye")
+                else:
+                    routes.append(_Route(self._endpoint(method, cls, m, st.target), path))
             st.reset()
 
         for ins in self._instructions(cls, m):
@@ -197,37 +216,40 @@ class FunctionalScanner:
                     st.target = target
                 elif self._is_concat(cls, ins.operands[0]):
                     st.texts.append(None)
-            elif op in (INVOKESTATIC, INVOKEVIRTUAL, INVOKEINTERFACE):
+            elif op in (INVOKESTATIC, INVOKEVIRTUAL, INVOKEINTERFACE, INVOKESPECIAL):
                 ref = cp.member_ref(ins.operands[0])
                 api = _api(ref.owner)
                 if api is None:
+                    if ref.owner in self.by_name and ref.descriptor.endswith(_RETURNS_ROUTES) and depth < _MAX_DEPTH:
+                        self._mount(_Target(ref.owner, ref.name, ref.descriptor), routes, depth)
                     continue
                 name, desc = ref.name, ref.descriptor
                 if api == "RequestPredicates":
+                    # cada predicado consume el texto de su argumento, también accept("…")
+                    text = st.take_text() if desc.startswith("(Ljava/lang/String;") else None
                     if name in HTTP_METHODS and desc.startswith("(Ljava/lang/String;"):
-                        st.pending.append((name, st.last_text()))
+                        st.pending.append((name, text))
                     elif name == "path" and desc.startswith("(Ljava/lang/String;"):
-                        st.paths.append((st.last_text(), len(routes)))
+                        st.paths.append((text, len(routes)))
                 elif api in ("RouterFunctions", "RouterFunction") and name in ("route", "andRoute") and st.pending:
-                    method, path = st.pending[-1]
-                    emit(method, path)
+                    emit(*st.pending)   # GET("/a").or(GET("/b")): una ruta por cada lado
                 elif api in ("RouterFunctions", "RouterFunction") and name in ("nest", "andNest") and st.paths:
                     text, since = st.paths.pop()
                     for r in routes[since:]:
                         r.path = join_paths(text or "", r.path)
                 elif api == "RouterFunctions$Builder" and name in HTTP_METHODS:
                     if desc.startswith("(Ljava/lang/String;"):
-                        two_args = desc.count(";") == 3   # (String, HandlerFunction)RouterFunctions$Builder;
-                        emit(name, st.last_text() if two_args else st.first_text())
+                        # GET("/x", h) o GET("/x", accept(…), h): el predicado ya se llevó su texto
+                        emit((name, st.last_text()))
                     elif st.pending or st.paths:
-                        emit(name, (st.pending[-1][1] if st.pending else st.paths.pop()[0]))
+                        emit((name, (st.pending[-1][1] if st.pending else st.paths.pop()[0])))
                     else:
-                        emit(name, "")
+                        emit((name, ""))
                 elif api == "RouterFunctions$Builder" and name in ("path", "nest"):
                     if name == "path":
                         text = st.last_text() if desc.startswith("(Ljava/lang/String;") else None
-                    else:
-                        text = st.paths.pop()[0] if st.paths else None
+                    else:   # nest(path("/x"), …) añade un prefijo; nest(accept(JSON), …), ninguno
+                        text = st.paths.pop()[0] if st.paths else ""
                     group = st.target
                     if text is not None and group is not None and depth < _MAX_DEPTH:
                         group_cls = self.by_name.get(group.owner)
@@ -240,6 +262,16 @@ class FunctionalScanner:
         for r in routes:
             r.endpoint.path = join_paths(prefix, r.path) if (prefix or r.path) else "/"
             out.append(r.endpoint)
+
+    def _mount(self, target: _Target, routes: list[_Route], depth: int) -> None:
+        """Las rutas que devuelve otro método de la aplicación, en su sitio: un ``nest`` posterior les añade el prefijo."""
+        owner = self.by_name.get(target.owner)
+        method = owner.find_method(target.name, target.descriptor) if owner else None
+        if owner is None or method is None:
+            return
+        mounted: list[Endpoint] = []
+        self._scan(owner, method, "", mounted, depth + 1)
+        routes.extend(_Route(e, e.path) for e in mounted)
 
     # -- handlers ---------------------------------------------------------------
 

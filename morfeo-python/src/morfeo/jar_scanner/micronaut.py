@@ -115,16 +115,13 @@ class MicronautScanner:
             if verb is None:
                 continue
             uris = as_strings(annotation_value(ann, "uris")) or as_strings(annotation_value(ann, "value", "uri")) or ["/"]
-            for consume in as_strings(ann.get("consumes")) or [None]:
-                for uri in uris:
-                    path, query = split_template(uri)
-                    e = Endpoint(verb, join_paths(prefix, path), FRAMEWORK, cls.name, h.method.name, h.method.descriptor,
-                                 consumes=[consume] if consume else list(consumes),
-                                 produces=as_strings(ann.get("produces")) or list(produces))
-                    self._parameters(e, h, impl, set(query))
-                    out.append(e)
-                    if consume is not None:
-                        break
+            media = as_strings(ann.get("consumes")) or list(consumes)
+            for uri in uris:
+                path, query = split_template(uri)
+                e = Endpoint(verb, join_paths(prefix, path), FRAMEWORK, cls.name, h.method.name, h.method.descriptor,
+                             consumes=list(media), produces=as_strings(ann.get("produces")) or list(produces))
+                self._parameters(e, h, impl, set(query))
+                out.append(e)
         return out
 
     def _parameters(self, e: Endpoint, h: Handler, impl: MemberInfo | None, query_vars: set[str]) -> None:

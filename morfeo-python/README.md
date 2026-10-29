@@ -176,19 +176,21 @@ de rutas que da el propio framework:
 | MVC clásico (vistas, formularios, `@InitBinder`, context-path, `${...}`, regex, meta-anotación) | 19 | 19 | 19 |
 | Interfaces tipo OpenAPI y controlador base genérico | 10 | 10 | 10 |
 | WebFlux, anotado y funcional | 12 | 2 | 12 |
-| Web MVC funcional | 6 | 0 | 6 |
+| Web MVC funcional (con `nest(accept(...))`, rutas de otro método y `or`) | 13 | 0 | 13 |
 | Spring Data REST (6 repositorios, uno oculto, búsquedas) | 38 | 0 | 38 |
 | Controlador en otro módulo del proyecto | 3 | 1 | 3 |
 | Jersey 3.1 (Jakarta REST) | 15 | 0 | 15 |
 | Quarkus 3.15 (Quarkus REST, uber-jar) | 7 | 0 | 7 |
 | Micronaut 4.6 | 9 | 0 | 9 |
-| **Total** | **119** | **32** | **119** |
+| **Total** | **126** | **32** | **126** |
 
 Las aplicaciones y el script que repite la comparación están en
 [scanner-samples/](scanner-samples/README.md).
 
 Lo que no lee: rutas montadas en tiempo de ejecución (concatenaciones o
-variables), los recursos de asociación de Spring Data REST
+variables), rutas funcionales que otro método monta a más de tres niveles de
+profundidad, el segmento opcional `{/id}` de Micronaut (sale como obligatorio),
+los `${...}` en `@Controller` de Micronaut, los recursos de asociación de Spring Data REST
 (`/people/{id}/address`), los `@RequestBean` de Micronaut, los parámetros de
 matriz de Jakarta REST, el prefijo de un `web.xml` o de la configuración externa
 de Dropwizard, controladores Kotlin (no probados) y otros frameworks (Vert.x,
