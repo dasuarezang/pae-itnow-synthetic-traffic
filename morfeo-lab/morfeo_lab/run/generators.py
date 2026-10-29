@@ -160,7 +160,12 @@ def wait_generators(kube: Kube, ns: str, job: str, generators: int, timeout: flo
     deadline = time.time() + timeout
     warned = False
     while True:
-        pods = job_pods(kube, ns, job) or []
+        found = job_pods(kube, ns, job)
+        pods = found or []
+        if found is not None and (not pods or any(p["metadata"].get("deletionTimestamp") for p in pods)):
+            kill = killed(kube, ns)   # killed while starting: do not wait for start_timeout
+            if kill is not None:
+                raise kill
         running = []
         for p in pods:
             st = p.get("status", {})

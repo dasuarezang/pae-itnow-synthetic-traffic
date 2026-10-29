@@ -6,17 +6,21 @@
 
 - A second button in Grafana, **KILL JMETER**, next to **Stop the test** at the top of both views and impossible to
   confuse with it: Stop is amber and graceful (the requests in progress finish, the results are kept); KILL is red
-  with a yellow hazard border, and **one click** kills the load generators at once. The load stops in about a second
+  with a yellow hazard border, and **one click** kills the load generators at once. The load stops within about 2 s
   and the results of that test are lost (they live inside the generator pods).
 - It is served from **inside the cluster** (`killswitch` in the monitoring namespace, on
   `http://localhost:7072/kill`), so it works even when the terminal that runs the test is gone or stuck. It may only
   list and delete the generators (a Role in their namespace). The link at the top of the dashboards opens its page,
-  which says what is running and asks once.
+  which says what is running and asks once. The kill on one click is only done for the Grafana page (same site) or
+  an address typed by hand: another website or a browser prefetch gets the page that asks first, and kind publishes
+  the port on 127.0.0.1 only.
 - `morfeo-lab kill` does the same from a terminal, with kubectl.
 - Killing: a `morfeo-kill` ConfigMap records who and when; the generator Jobs are deleted leaving their pods (no new
-  pod is started) and every generator pod is deleted with a grace period of 0 (SIGKILL).
-- The `run` that followed the test reports the kill at once (not as a crashed generator), records the scenario as an
-  error, and skips the scenarios left. Grafana marks the kill on every chart in red; the stop mark is now yellow.
+  pod is started) and every generator pod is deleted with a grace period of 0 (the kubelet stops JMeter within about
+  2 s).
+- The `run` that followed the test reports the kill at once (not as a crashed generator), whether it happened
+  under load, while the generators were starting or while the results were being collected; it records the scenario
+  as an error and skips the scenarios left, so the load never comes back. Grafana marks the kill on every chart in red; the stop mark is now yellow.
 - **Recreate the lab** to get the button on an existing kind cluster (`down --destroy`, then `up`): kind publishes
   ports only when the cluster is created. `up` says so; `morfeo-lab kill` works meanwhile.
 
