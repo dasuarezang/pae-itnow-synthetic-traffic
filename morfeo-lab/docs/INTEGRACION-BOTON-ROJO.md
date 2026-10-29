@@ -1,8 +1,9 @@
 # Integración del botón rojo (rama `boton-rojo`)
 
 Guía para quien tenga el lab instalado (kind, Docker y JMeter) y para su instancia. La rama sale de
-`CodigoLimpio` y solo toca `morfeo-lab/`. El código está hecho y probado con tests unitarios (192 pasan, 8 saltados
-porque necesitan JMeter real), pero **no se ha probado en un clúster**: eso es lo que falta y lo que pide esta guía.
+`CodigoLimpio` y solo toca `morfeo-lab/`. Tests unitarios: 201, 8 saltados porque necesitan JMeter real. **Probado en
+kind el 29 Oct 2026** (resultado al final). Falta solo un clic real en el botón desde un navegador: en la integración se
+probó con la petición que hace el botón.
 
 ## Qué se pidió
 
@@ -25,13 +26,15 @@ empieza a fallar el servidor. Decisiones tomadas con el equipo Python:
 | Forma | Cómo |
 |---|---|
 | Ctrl+C | Igual que antes, ahora con motivo. |
-| `morfeo-lab stop [--reason texto]` | Desde cualquier terminal. Escribe la petición en los pods; el `run` que lanzó la prueba la detecta en menos de 5 s, recoge y analiza. |
+| `morfeo-lab stop [--reason texto]` | Desde cualquier terminal. Escribe la petición en los pods; el `run` que lanzó la prueba la detecta en unos 5 a 6 s (su siguiente consulta a los pods), recoge y analiza. |
 | Botón "Stop the test" en Grafana | Abre `http://localhost:7071/stop`, una página que sirve `morfeo-lab run` mientras corre. GET solo enseña la página; el botón hace POST. |
 | Parada automática | En el bucle que vigila la prueba (`run/generators.py`, `watch`), con las métricas que ya publican los generadores. |
-| Límite de tiempo | `generators.max_duration`, como antes, ahora con motivo. |
+| Límite de tiempo | `generators.max_duration`, como antes (no cuenta como interrupción), ahora con motivo. |
 
-Con varios escenarios en una ejecución, una parada manual se salta los escenarios que quedan; una automática solo
-termina el suyo.
+Con varios escenarios en una ejecución, una parada a mano (Ctrl+C, terminal o botón) se salta los escenarios que
+quedan; una automática o el límite de tiempo solo terminan el suyo. Si un generador no recibe la parada (un
+`kubectl exec` que falla), se le vuelve a enviar; si a los 180 s alguno sigue sin parar, se recoge lo que haya escrito
+en vez de perder los resultados.
 
 **Ver dónde falla.**
 
@@ -190,8 +193,7 @@ Lo hizo la instancia de Jan.
 - Con la base de datos caída, la app deja de estar *ready* y Kubernetes la saca del Service: casi todos los errores
   del paso 5 son `ConnectTimeoutException` o `HttpHostConnectException` y no 503. El diagnóstico lo dice ("The load
   generators could not reach the application"); es lo esperable, no un fallo del botón.
-- La página de parada acepta un POST de formulario sin token: una web abierta en el mismo PC podría parar una prueba
-  local. Riesgo bajo (solo para una prueba del lab); se puede cerrar comprobando la cabecera `Origin`.
+- ~~La página de parada acepta un POST de formulario sin token~~: cerrado en 28660ce (responde 403 a otro `Origin`).
 - El color rojo de la línea en vivo del paso 5 no se pudo comprobar: la salida se guardó en un fichero sin colores.
 - Pendiente: merge de `boton-rojo` a `main`, cuando lo decida una persona.
 
@@ -202,3 +204,19 @@ informe técnico de cómo se ha implementado, como informe técnico con el mismo
 ("Informe técnico morfeo-lab", "jar_scanner por dentro", "jmeter_plan por dentro"…). Qué hace, decisiones, cómo
 funciona por dentro con diagramas, ficheros tocados, pruebas y límites. Pendientes: `analyzer-spring` (de la otra
 instancia). El del botón rojo lo ha hecho esta instancia; el enlace está en `docs/REGISTRO-INSTANCIAS.md` de `main`.
+
+### Revisión de código antes del merge (29 Oct 2026, instancia de Jan)
+
+Una revisión independiente de la rama confirmó las dos peticiones (parada automática solo con errores de servidor, sin
+contar los 4xx; botón en Grafana) y encontró cuatro fallos, arreglados con un test cada uno:
+
+- Una parada que no llegaba a un generador (exec fallido) no se reenviaba, y al vencer el plazo de 180 s se perdían
+  **todos** los resultados. Ahora se reenvía y, si vence el plazo, se recoge lo que haya.
+- El límite de tiempo contaba como interrupción y se saltaba los escenarios restantes. Vuelve a ser como en 1.0.0.
+- Con un generador que no se podía leer en una consulta, la parada automática podía saltar por errores antiguos de
+  ese generador. Ahora espera a una lectura completa.
+- En Windows, un puerto 7071 ocupado no se detectaba (SO_REUSEADDR). Ahora el puerto se toma en exclusiva y `run` avisa.
+- Además: la página lee el formulario antes de contestar (en Windows, un 403 sin leerlo llegaba como conexión
+  cortada) y no se bloquea con un `Content-Length` negativo.
+
+También se separó Grafana en dos vistas, **Server** y **JMeter**, con el botón rojo en las dos (ver CHANGELOG).
