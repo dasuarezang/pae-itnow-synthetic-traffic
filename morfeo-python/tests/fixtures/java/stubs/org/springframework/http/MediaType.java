@@ -3,4 +3,5 @@ package org.springframework.http;
 public class MediaType {
   public static final MediaType APPLICATION_JSON = new MediaType();
   public static final MediaType APPLICATION_XML = new MediaType();
+  public static MediaType valueOf(String value) { return new MediaType(); }
 }
