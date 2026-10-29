@@ -1,4 +1,12 @@
-"""The Grafana dashboard of the lab, built in code (nothing generated is kept in the repository).
+"""The Grafana dashboards of the lab, built in code (nothing generated is kept in the repository).
+
+Two views of the same test, linked to each other at the top like tabs (the run, scenario, endpoint and time range
+travel with the link), both with the 'Stop the test' button:
+  * Server: how the application answers (responses, response times, errors, endpoints) and what it spends (CPU,
+    memory, Tomcat threads, database connections, JVM heap, database transactions);
+  * JMeter: the load the generators are injecting right now (virtual users and requests per second, requested and
+    actual, what is sent to each endpoint, the setUp apart from the load, connection times) and the generators
+    themselves.
 
 Conventions:
   * one colour per meaning: successful = green, 4xx = blue, 5xx = red, no response = purple, failed assertion =
@@ -31,6 +39,9 @@ NOW = "30s"                 # window of the "now" figures
 RANGE = "$__range"
 RUNNING = f"max(morfeo_generator_state{{{S}}}) == 1"
 ALERTS = 'ALERTS{alertstate="firing",alertname=~"Morfeo.*"}'
+
+SERVER = ("morfeo-load-tests", "load-tests", "Server")       # uid, file name and URL slug, view name
+JMETER = ("morfeo-jmeter", "injected-load", "JMeter")
 
 C_OK, C_4XX, C_5XX, C_NET, C_ASSERT = "green", "blue", "red", "purple", "orange"
 C_LIMIT = "red"
@@ -240,10 +251,66 @@ def marks() -> list[dict]:
     ]
 
 
-def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: float, generator_memory: int,
-          stop_url: str = "http://localhost:7071/stop") -> dict:
+def var(name, label, query):
+    return {"name": name, "label": label, "type": "query", "datasource": DS, "hide": 0,
+            "query": query, "definition": query,   # classic string query: every Grafana version reads it
+            "refresh": 2, "includeAll": True, "multi": True, "allValue": ".*",
+            "current": {"selected": True, "text": ["All"], "value": ["$__all"]},
+            "sort": 2 if name == "run" else 1, "options": [], "regex": "", "skipUrlSync": False}
+
+
+def link(title, url, icon, new_tab=True, carry=False):
+    """A link at the top of the dashboard. `carry` passes the selected run, scenario, endpoint and time range."""
+    return {"title": title, "type": "link", "icon": icon, "url": url, "targetBlank": new_tab, "tooltip": "",
+            "asDropdown": False, "includeVars": carry, "keepTime": carry, "tags": []}
+
+
+def views(current) -> list[dict]:
+    """The other view, as a tab: same run, scenario, endpoint and time range."""
+    return [link(f"{name} view{' (you are here)' if uid == current[0] else ''}", f"/d/{uid}/{slug}",
+                 "dashboard", new_tab=False, carry=True) for uid, slug, name in (SERVER, JMETER)]
+
+
+def dashboard(view, title, panels, prometheus_url, stop_url) -> dict:
+    uid, _, _ = view
+    return {
+        "uid": uid,
+        "title": title,
+        "tags": ["morfeo", "load-test"],
+        "timezone": "browser",
+        "weekStart": "monday",
+        "editable": True,
+        "graphTooltip": 1,
+        "fiscalYearStartMonth": 0,
+        "liveNow": False,
+        "refresh": "5s",
+        "schemaVersion": 39,
+        "version": 8,
+        "time": {"from": "now-15m", "to": "now"},
+        "timepicker": {"refresh_intervals": ["5s", "10s", "30s", "1m", "5m"]},
+        "links": [*views(view),
+                  link("Stop the test", stop_url, "external link"),
+                  link("Prometheus", prometheus_url, "external link"),
+                  link("Alerts", f"{prometheus_url}/alerts", "bolt")],
+        "annotations": {"list": [
+            {"builtIn": 1, "datasource": {"type": "grafana", "uid": "-- Grafana --"}, "enable": True, "hide": True,
+             "iconColor": "rgba(0, 211, 255, 1)", "name": "Annotations & Alerts", "type": "dashboard"},
+            *marks(),
+        ]},
+        "templating": {"list": [
+            var("run", "Run", "label_values(morfeo_requests_total, run)"),
+            var("scenario", "Scenario", 'label_values(morfeo_requests_total{run=~"$run"}, scenario)'),
+            var("endpoint", "Endpoint",
+                'label_values(morfeo_requests_total{run=~"$run",scenario=~"$scenario",stage="main"}, endpoint)'),
+        ]},
+        "panels": panels,
+    }
+
+
+def build(ns_app: str, prometheus_url: str, stop_url: str = "http://localhost:7071/stop") -> dict:
+    """The Server view: how the application answers and what it spends."""
     APP = f'namespace="{ns_app}",container="app"'
-    GEN = f'namespace="{ns_generators}",container="generator"'
+    NS_APP = f'namespace="{ns_app}"'
     L = Layout()
     err_steps = thresholds("green", (0.01, "orange"), (0.05, "red"))
     text_err_steps = thresholds("text", (0.01, "orange"), (0.05, "red"))
@@ -383,74 +450,165 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
            "bytes", w=12, legend_calcs=["max"], overrides=[colored("used", C_MEM), dashed("limit")]),
     ], h=8)
 
-    # ============ Load generators (collapsed)
-    L.row("Load generators", collapsed=True)
+    # ============ Inside the server (its own metrics: no run label, they follow the time range)
+    L.row("Inside the server")
+    L.line([
+        ts("Tomcat threads",
+           [target(f"sum(tomcat_threadpool_currentthreadsbusy{{{NS_APP}}})", "busy", "A"),
+            target(f"sum(tomcat_threadpool_currentthreadcount{{{NS_APP}}})", "started", "B"),
+            target(f"sum(tomcat_threadpool_maxthreads{{{NS_APP}}})", "limit", "C")],
+           "short", w=12, decimals=0, axis_label="threads", legend_calcs=["mean", "max"], fill=0,
+           overrides=[colored("busy", C_USED), colored("started", C_MEM), dashed("limit")]),
+        ts("Database connections (HikariCP)",
+           [target(f"sum(hikari_activeconnections{{{NS_APP}}})", "in use", "A"),
+            target(f"sum(hikari_idleconnections{{{NS_APP}}})", "idle", "B"),
+            target(f"sum(hikari_threadsawaitingconnection{{{NS_APP}}})", "requests waiting", "C"),
+            target(f"sum(hikari_totalconnections{{{NS_APP}}})", "pool size", "D")],
+           "short", w=12, decimals=0, axis_label="connections", legend_calcs=["mean", "max"], fill=0,
+           overrides=[colored("in use", C_USED), colored("idle", C_OK), colored("requests waiting", C_5XX),
+                      dashed("pool size", "text")]),
+    ], h=8)
+    L.line([
+        ts("JVM heap",
+           [target(f'sum(jvm_memory_used_bytes{{{NS_APP},area="heap"}})', "used", "A"),
+            target(f'sum(jvm_memory_max_bytes{{{NS_APP},area="heap"}}) > 0', "limit", "B")],
+           "bytes", w=12, legend_calcs=["max"], overrides=[colored("used", C_MEM), dashed("limit")]),
+        ts("Database transactions per second",
+           [target(f'sum(rate(pg_stat_database_xact_commit{{{NS_APP},datname!~"template.*|postgres"}}[{CAD}]))',
+                   "committed", "A"),
+            target(f'sum(rate(pg_stat_database_xact_rollback{{{NS_APP},datname!~"template.*|postgres"}}[{CAD}]))',
+                   "rolled back", "B")],
+           "short", w=12, decimals=1, axis_label="transactions/s", legend_calcs=["mean", "max"], fill=0,
+           overrides=[colored("committed", C_OK), colored("rolled back", C_5XX)]),
+    ], h=8)
+
+    return dashboard(SERVER, "MORFEO · Server", L.panels, prometheus_url, stop_url)
+
+
+def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, generator_memory: int,
+                 stop_url: str = "http://localhost:7071/stop") -> dict:
+    """The JMeter view: the load the generators are injecting, right now, and the generators themselves."""
+    GEN = f'namespace="{ns_generators}",container="generator"'
+    ALL = f'{S},endpoint=~"$endpoint"'      # load stage and setUp
+    L = Layout()
+
+    # ============ Overview
+    L.row("Overview")
+    L.line([timeline()], h=6)
+    L.line([
+        stat("Virtual users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", w=4, decimals=0,
+             color="blue"),
+        stat("Requested users now", running(f"sum(morfeo_planned_users{{{S}}})"), "short", w=4, decimals=0,
+             color="blue"),
+        stat("Requests sent/s now", running(rate_req(window=NOW)), "reqps", w=4, decimals=1, color=C_OK),
+        stat("Requested requests/s now",
+             # only plans with a throughput or arrivals timer ask for a rate: none of them shows "–", not 0
+             running(f"(sum(morfeo_planned_rps{{{S}}}) + sum(morfeo_planned_arrivals{{{S}}})) > 0"), "reqps", w=4,
+             decimals=1, color=C_OK),
+        stat("Generators running", running(f"count(morfeo_generator_state{{{S}}} == 1)"), "short", w=4,
+             decimals=0),
+        stop_panel(stop_url),
+    ], h=4)
+    L.line([
+        stat("Requests sent in time range", f"sum(increase(morfeo_requests_total{{{E}}}[{RANGE}]))", "short",
+             w=6, decimals=0, no_value="0"),
+        # the setUp often ends before the first scrape, and increase() would miss it: its counters only grow
+        # within a run, so their highest value is the total
+        stat("setUp requests in time range",
+             f'sum(max_over_time(morfeo_requests_total{{{S},stage="setup"}}[{RANGE}]))', "short", w=6, decimals=0,
+             no_value="0"),
+        stat("Peak virtual users in time range",
+             f"max_over_time(sum(morfeo_active_threads{{{S}}})[{RANGE}:15s])", "short", w=6, decimals=0),
+        stat("Data received in time range", f"sum(increase(morfeo_bytes_received_total{{{S}}}[{RANGE}]))",
+             "bytes", w=6),
+    ], h=3)
+
+    # ============ Injected load
+    L.row("Injected load")
+    L.line([
+        ts("Virtual users: requested and active",
+           [target(f"sum(morfeo_active_threads{{{S}}})", "active", "A"),
+            target(f"sum(morfeo_planned_users{{{S}}}) > 0", "requested", "B")],
+           "short", w=12, decimals=0, axis_label="users", legend_calcs=["max"],
+           overrides=[colored("active", "blue"), dashed("requested", "blue")]),
+        ts("Requests sent per second: requested and actual",
+           [target(rate_req(), "sent", "A"),
+            target(f"sum(morfeo_planned_rps{{{S}}}) > 0", "requested requests/s", "B"),
+            target(f"sum(morfeo_planned_arrivals{{{S}}}) > 0", "requested arrivals/s", "C")],
+           "reqps", w=12, decimals=1, legend_calcs=["mean", "max"],
+           overrides=[colored("sent", C_OK), dashed("requested requests/s", C_OK),
+                      dashed("requested arrivals/s", C_OK)]),
+    ], h=9)
+
+    # ============ What is sent
+    L.row("What is sent")
+    L.line([
+        ts("Requests sent per second by endpoint",
+           [target(f"sum by (endpoint) (rate(morfeo_requests_total{{{E}}}[$__rate_interval]))", "{{endpoint}}",
+                   "A")],
+           "reqps", w=12, stack=True, legend_calcs=["mean", "max"], decimals=1),
+        ts("Requests sent per second: setUp and load",
+           [target(f"sum by (stage) (rate(morfeo_requests_total{{{ALL}}}[$__rate_interval]))", "{{stage}}", "A")],
+           "reqps", w=12, stack=True, legend_calcs=["mean", "max"], decimals=1,
+           overrides=[colored("main", C_OK), colored("setup", C_MEM)]),
+    ], h=8)
+
+    # ============ Seen from JMeter
+    L.row("Seen from JMeter")
+
+    def per_request(metric):
+        return (f"sum(rate({metric}{{{E}}}[$__rate_interval])) / "
+                f"clamp_min(sum(rate(morfeo_response_time_seconds_count{{{E}}}[$__rate_interval])), 1e-9)")
+
+    L.line([
+        ts("Where the time of a request goes",
+           [target(per_request("morfeo_connect_time_seconds_sum"), "opening the connection", "A"),
+            target(per_request("morfeo_first_byte_seconds_sum"), "until the first byte", "B"),
+            target(mean_time(), "whole request", "C")],
+           "s", w=12, legend_calcs=["mean", "max"], fill=0,
+           overrides=[colored("opening the connection", C_NET), colored("until the first byte", C_ASSERT),
+                      colored("whole request", "blue")]),
+        ts("Data received per second",
+           [target(f"sum(rate(morfeo_bytes_received_total{{{S}}}[$__rate_interval]))", "received", "A")],
+           "Bps", w=12, legend_calcs=["mean", "max"], overrides=[colored("received", C_MEM)]),
+    ], h=8)
+
+    # ============ Load generators
+    L.row("Load generators")
+    L.line([
+        ts("Users per generator",
+           [target(f"sum by (generator) (morfeo_active_threads{{{S}}})", "generator {{generator}}", "A")],
+           "short", w=12, decimals=0, legend_calcs=["max"], fill=0),
+        ts("Requests sent per second per generator",
+           [target(f"sum by (generator) (rate(morfeo_requests_total{{{E}}}[$__rate_interval]))",
+                   "generator {{generator}}", "A")],
+           "reqps", w=12, decimals=1, legend_calcs=["mean", "max"], fill=0),
+    ], h=7)
     L.line([
         ts("CPU per generator",
            [target(f"sum by (pod) (rate(container_cpu_usage_seconds_total{{{GEN}}}[{CAD}]))", "{{pod}}", "A"),
             target(f"vector({generator_cpu:g})", "limit", "B")],
-           "short", w=8, decimals=2, axis_label="cores", legend_calcs=["max"], fill=0,
+           "short", w=12, decimals=2, axis_label="cores", legend_calcs=["max"], fill=0,
            overrides=[dashed("limit")]),
         ts("Memory per generator",
            [target(f"sum by (pod) (container_memory_working_set_bytes{{{GEN}}})", "{{pod}}", "A"),
             target(f"vector({generator_memory})", "limit", "B")],
-           "bytes", w=8, legend_calcs=["max"], fill=0, overrides=[dashed("limit")]),
-        ts("Users per generator",
-           [target(f"sum by (generator) (morfeo_active_threads{{{S}}})", "generator {{generator}}", "A")],
-           "short", w=8, decimals=0, legend_calcs=["max"], fill=0),
+           "bytes", w=12, legend_calcs=["max"], fill=0, overrides=[dashed("limit")]),
     ], h=7)
 
-    def var(name, label, query):
-        return {"name": name, "label": label, "type": "query", "datasource": DS, "hide": 0,
-                "query": query, "definition": query,   # classic string query: every Grafana version reads it
-                "refresh": 2, "includeAll": True, "multi": True, "allValue": ".*",
-                "current": {"selected": True, "text": ["All"], "value": ["$__all"]},
-                "sort": 2 if name == "run" else 1, "options": [], "regex": "", "skipUrlSync": False}
-
-    def link(title, url, icon):
-        return {"title": title, "type": "link", "icon": icon, "url": url, "targetBlank": True, "tooltip": "",
-                "asDropdown": False, "includeVars": False, "keepTime": False, "tags": []}
-
-    return {
-        "uid": "morfeo-load-tests",
-        "title": "MORFEO · Load tests",
-        "tags": ["morfeo", "load-test"],
-        "timezone": "browser",
-        "weekStart": "monday",
-        "editable": True,
-        "graphTooltip": 1,
-        "fiscalYearStartMonth": 0,
-        "liveNow": False,
-        "refresh": "5s",
-        "schemaVersion": 39,
-        "version": 7,
-        "time": {"from": "now-15m", "to": "now"},
-        "timepicker": {"refresh_intervals": ["5s", "10s", "30s", "1m", "5m"]},
-        "links": [link("Stop the test", stop_url, "external link"),
-                  link("Prometheus", prometheus_url, "external link"),
-                  link("Alerts", f"{prometheus_url}/alerts", "bolt")],
-        "annotations": {"list": [
-            {"builtIn": 1, "datasource": {"type": "grafana", "uid": "-- Grafana --"}, "enable": True, "hide": True,
-             "iconColor": "rgba(0, 211, 255, 1)", "name": "Annotations & Alerts", "type": "dashboard"},
-            *marks(),
-        ]},
-        "templating": {"list": [
-            var("run", "Run", "label_values(morfeo_requests_total, run)"),
-            var("scenario", "Scenario", 'label_values(morfeo_requests_total{run=~"$run"}, scenario)'),
-            var("endpoint", "Endpoint",
-                'label_values(morfeo_requests_total{run=~"$run",scenario=~"$scenario",stage="main"}, endpoint)'),
-        ]},
-        "panels": L.panels,
-    }
+    return dashboard(JMETER, "MORFEO · JMeter (injected load)", L.panels, prometheus_url, stop_url)
 
 
 def render_all(lab: dict) -> dict[str, str]:
     """The dashboards to install, by file name."""
     gen = lab["generators"]
     ports = lab["cluster"]["ports"]
-    dash = build(lab["namespaces"]["app"], lab["namespaces"]["generators"], f"http://localhost:{ports['prometheus']}",
-                 parse_cpu(gen["cpu"]), parse_memory(gen["memory"]), f"http://localhost:{ports['stop']}/stop")
-    return {"load-tests.json": json.dumps(dash, indent=2, ensure_ascii=False) + "\n"}
+    prometheus_url, stop_url = f"http://localhost:{ports['prometheus']}", f"http://localhost:{ports['stop']}/stop"
+    server = build(lab["namespaces"]["app"], prometheus_url, stop_url)
+    jmeter = build_jmeter(lab["namespaces"]["generators"], prometheus_url, parse_cpu(gen["cpu"]),
+                          parse_memory(gen["memory"]), stop_url)
+    return {f"{SERVER[1]}.json": json.dumps(server, indent=2, ensure_ascii=False) + "\n",
+            f"{JMETER[1]}.json": json.dumps(jmeter, indent=2, ensure_ascii=False) + "\n"}
 
 
 def config_map(lab: dict, dashboards: dict[str, str]) -> str:
