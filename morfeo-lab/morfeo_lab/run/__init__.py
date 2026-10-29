@@ -13,6 +13,7 @@ from ..config import Target
 from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
+from ..killswitch import Killed, clear_marker, killed
 from ..images import Images
 from ..kube import Kube
 from ..paths import ROOT, rel
@@ -66,6 +67,13 @@ def prepare(lab: dict, target: str | None) -> tuple[Kube, Target]:
         raise LabError(f"The deployed application is '{deployed}', not '{t.name}'.\n"
                        f"Deploy it with: {cmd_name()} deploy {t.name}")
     return kube, t
+
+
+def as_kill(e: LabError, kube: Kube, ns_gen: str) -> Killed | None:
+    """The kill behind an error of a scenario, if there is one. A kill while the generators are being prepared or the
+    results collected surfaces as another error (a failed exec, generators that never start): it is still a kill, and
+    the run must not go on and put load on the application again."""
+    return e if isinstance(e, Killed) else killed(kube, ns_gen)
 
 
 def _error_summary(run_dir: Path, run_id: str, f: Path, message: str, name: str) -> dict:
@@ -149,6 +157,8 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     kv("Results", rel(run_dir))
 
     summaries = []
+    ns_gen = lab["namespaces"]["generators"]
+    clear_marker(kube, ns_gen)   # a kill of an earlier run is not a kill of this one
     auto_cfg = lab["autostop"] if autostop and lab["autostop"]["enabled"] else None
     stop_page = StopServer(int(lab["cluster"]["ports"]["stop"]))
     if not stop_page.start():
@@ -174,8 +184,18 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                                                 else f"the remaining {left} scenarios are skipped"))
                     break
             except LabError as e:
-                error(f"{s.path.name}: {e}")
-                summaries.append(_error_summary(run_dir, run_id, s.path, str(e), s.slug))
+                kill = as_kill(e, kube, ns_gen)
+                if kill is None:
+                    error(f"{s.path.name}: {e}")
+                    summaries.append(_error_summary(run_dir, run_id, s.path, str(e), s.slug))
+                    continue
+                error(f"{s.path.name}: {kill}")
+                summaries.append(_error_summary(run_dir, run_id, s.path, str(kill), s.slug))
+                if i < n - 1:
+                    left = n - i - 1
+                    warn("Run killed: " + ("the remaining scenario is skipped" if left == 1
+                                           else f"the remaining {left} scenarios are skipped"))
+                break
             except KeyboardInterrupt:
                 error(f"Run aborted during {s.path.name}: the remaining scenarios are skipped")
                 summaries.append(_error_summary(run_dir, run_id, s.path, "Aborted with Ctrl+C", s.slug))

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..console import LIVE, SYM, bold, color, dim, progress_bar, warn
 from ..errors import LabError
+from ..killswitch import killed
 from ..kube import Kube
 from ..shell import cmd_name, run_bytes, run_to_files
 from ..units import fmt_duration, ms, num, plural
@@ -128,7 +129,8 @@ def job_pods(kube: Kube, ns: str, job: str) -> list[dict] | None:
 
 class Roster:
     """Which generator pods are alive. A pod that failed or finished is gone at once; one that is merely missing from
-    the list (a deleted pod, or a kubectl answer lost on a loaded machine) must be missing three times in a row."""
+    the list (a deleted pod, or a kubectl answer lost on a loaded machine) must be missing three times in a row.
+    A pod that is gone or going because the emergency button killed it is reported as that kill, at once."""
     MISSES = 3
 
     def __init__(self, kube: Kube, ns: str, job: str, names: set[str]):
@@ -140,6 +142,11 @@ class Roster:
         if pods is None:
             return
         phases = {p["metadata"]["name"]: p.get("status", {}).get("phase") for p in pods}
+        dying = {p["metadata"]["name"] for p in pods if p["metadata"].get("deletionTimestamp")}
+        if any(phases.get(n) in (None, "Failed", "Succeeded") or n in dying for n in self.names):
+            kill = killed(self.kube, self.ns)
+            if kill is not None:
+                raise kill
         for name in self.names:
             phase = phases.get(name)
             self.missed[name] = self.missed[name] + 1 if phase is None else 0
@@ -153,7 +160,12 @@ def wait_generators(kube: Kube, ns: str, job: str, generators: int, timeout: flo
     deadline = time.time() + timeout
     warned = False
     while True:
-        pods = job_pods(kube, ns, job) or []
+        found = job_pods(kube, ns, job)
+        pods = found or []
+        if found is not None and (not pods or any(p["metadata"].get("deletionTimestamp") for p in pods)):
+            kill = killed(kube, ns)   # killed while starting: do not wait for start_timeout
+            if kill is not None:
+                raise kill
         running = []
         for p in pods:
             st = p.get("status", {})

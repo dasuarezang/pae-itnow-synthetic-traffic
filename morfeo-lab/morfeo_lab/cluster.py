@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import dashboard as grafana_dashboard
-from . import state
+from . import killswitch, state
 from .console import dim, hint, info, kv, ok, step, table, task, warn
 from .errors import LabError
 from .images import AGENTS_DIR, GENERATOR_DIR, Images, agents_image, generator_image
@@ -96,6 +96,10 @@ def up(lab: dict):
     if c["provider"] == "kind":
         if kube.cluster_exists():
             ok(f"Cluster '{kube.cluster}' is running")
+            if not killswitch.mapped(out(["docker", "port", f"{kube.cluster}-control-plane"], check=False)):
+                warn(f"This cluster was created before the emergency button as it is now: its page is not published "
+                     f"on localhost:{c['ports']['kill']} only. Recreate the lab to get it ({cmd_name()} down --destroy, then "
+                     f"{cmd_name()} up); meanwhile {cmd_name()} kill does the same from a terminal.")
         else:
             _create_kind(kube, c)
     else:
@@ -114,6 +118,15 @@ def up(lab: dict):
 
     step("Lab images")
     ensure_lab_images(images, lab)
+
+    step("Emergency button")
+    with task("Installing the button that kills JMeter", done="Emergency button installed"):
+        ready = killswitch.deploy(lab, kube, images.ref(generator_image(lab)))
+    if ready:
+        ok(f"Emergency button ready  {dim(killswitch.kill_url(lab))}")
+    else:
+        warn(f"The emergency button is not ready: kubectl -n {lab['namespaces']['monitoring']} describe "
+             f"deployment/killswitch. {cmd_name()} kill does the same from a terminal.")
 
     grafana = mon["enabled"] and mon["grafana"]
     if mon["enabled"]:
@@ -153,6 +166,7 @@ def access(lab: dict, kube: Kube, app: bool = False):
             kv("Grafana", f"http://localhost:{p['grafana']}")
         if mon["enabled"]:
             kv("Prometheus", f"http://localhost:{p['prometheus']}")
+        kv("Kill JMeter", f"{killswitch.kill_url(lab)}   (emergency: kills the load at once, results lost)")
         if app:
             kv("Application", f"http://localhost:{p['app']}")
     else:
@@ -261,6 +275,8 @@ def dashboard(lab: dict):
             if lab["monitoring"]["grafana"]:
                 forward(stack, mon_ns, "svc/grafana", 3000, p["grafana"], "Grafana")
             forward(stack, mon_ns, "svc/prometheus", 9090, p["prometheus"], "Prometheus")
+        if out(kube.k("get", "svc", "killswitch", "-n", mon_ns, "--ignore-not-found"), check=False):
+            forward(stack, mon_ns, "svc/killswitch", 8080, p["kill"], "Kill JMeter")
         if st.get("port") and out(kube.k("get", "svc", "app", "-n", app_ns, "--ignore-not-found"), check=False):
             forward(stack, app_ns, "svc/app", st["port"], p["app"], "Application")
         info(dim("Press Ctrl+C to close"))
