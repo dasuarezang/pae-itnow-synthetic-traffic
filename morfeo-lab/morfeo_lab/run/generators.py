@@ -369,13 +369,24 @@ def watch(kube: Kube, stats: LiveStats | None, job: str, ns: str, gens: list[Gen
                 if timeout and time.time() - t0 > timeout:
                     raise LabError(f"The generators did not stop within {int(timeout)} s")
                 if stop_deadline and time.time() > stop_deadline:
-                    raise LabError(f"The generators did not stop within {STOP_TIMEOUT} s of the stop request")
-                if stop is None:
+                    # never lose the results for this: what the generators wrote so far is collected as it is
+                    warn(f"{generators - finished} of {generators} generators did not stop within {STOP_TIMEOUT} s of "
+                         "the stop request: collecting what they wrote so far")
+                    return stop
+                if stop is not None:
+                    # a request that did not reach a pod (an exec that failed or timed out) is sent again
+                    missing = [sh for sh, (done, _, _, st) in zip(gens, polled) if not done and st is None]
+                    if missing:
+                        in_parallel(lambda sh: sh.request_stop(stop.payload()), missing)
+                else:
                     held = next((StopRequest.parse(st) for _, _, _, st in polled if st), None)
                     if held is not None:   # `morfeo-lab stop` wrote it in some pods: make sure every pod has it
                         send(held, f"Stop requested ({BY_TEXT.get(held.by, held.by)}): stopping the load; "
                                    "the results so far are kept.")
-                    elif autostop is not None and (req := autostop.check(parse_exporter(texts), time.time())):
+                    # a pod that could not be read is left out of the totals; comparing such a sample with a
+                    # complete one would count that pod's whole history as new errors: wait for a complete sample
+                    elif autostop is not None and all(texts) and (
+                            req := autostop.check(parse_exporter(texts), time.time())):
                         send(req, f"Automatic stop. {req.reason}. The results so far are kept "
                                   "(turn this off with run --no-autostop).")
                     elif time.time() - t_start > max_duration:

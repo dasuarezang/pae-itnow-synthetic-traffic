@@ -1,6 +1,7 @@
 """Stopping a test: the automatic stop, the stop page, the request the pods hold and the loop that waits for them."""
 from __future__ import annotations
 
+import http.client
 import json
 import unittest
 import urllib.error
@@ -111,6 +112,23 @@ class Page(unittest.TestCase):
         self.assertIn("No test is running", self.post(b"confirm=1"))
         self.assertIsNone(self.page.take())
 
+    def test_a_port_in_use_is_reported(self):
+        # on Windows SO_REUSEADDR would let a second server take the same port: run must warn instead
+        other = StopServer(self.page.port)
+        self.assertFalse(other.start())
+        other.close()
+
+    def test_a_wrong_content_length_does_not_hang_the_page(self):
+        self.page.running("Demo")
+        for length in ("-1", "abc"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.page.port, timeout=5)
+            conn.putrequest("POST", "/stop")
+            conn.putheader("Content-Length", length)
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 400)
+            conn.close()
+        self.assertIsNone(self.page.take())
+
 
 # ---------------------------------------------------------------- the waiting loop, with fake pods
 def metrics(req, fail, endpoint="POST /api/retirada"):
@@ -147,12 +165,71 @@ class Watch(unittest.TestCase):
         generators.time.time = lambda: self.clock[0]
         self.addCleanup(setattr, generators.time, "time", real)
 
-    def run_watch(self, gen, **kw):
+    def run_watch(self, *gens, **kw):
         def tick(_):   # every second of the loop advances the fake clock
             self.clock[0] += 1
         generators.time.sleep = tick
-        return generators.watch(FakeKube(), None, "job", "ns", [gen], self.clock[0], 600, 0, 1.0, 7200, quiet=True,
-                                **kw)
+        return generators.watch(FakeKube(), None, "job", "ns", list(gens), self.clock[0], 600, 0, 1.0, 7200,
+                                quiet=True, **kw)
+
+    def test_a_stop_that_did_not_reach_a_pod_is_sent_again(self):
+        gen = FakeGen([(i * 100, 0) for i in range(30)])
+        sent = gen.request_stop
+        calls = []
+
+        def flaky(payload):   # the first `kubectl exec` fails: nothing is written
+            calls.append(payload)
+            if len(calls) > 1:
+                sent(payload)
+        gen.request_stop = flaky
+        page = StopServer(0)
+        page.running("Demo")
+        page.request("grafana", "by hand")
+        stop = self.run_watch(gen, stop_page=page)
+        self.assertEqual(stop.by, "grafana")
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(StopRequest.parse(gen.stop).by, "grafana")
+
+    def test_generators_that_do_not_stop_are_collected_anyway(self):
+        gen = FakeGen([(i * 100, 0) for i in range(30)])
+        stuck = gen.poll
+        gen.poll = lambda: (False, *stuck()[1:])   # JMeter never ends
+        page = StopServer(0)
+        page.running("Demo")
+        page.request("grafana", "by hand")
+        stop = self.run_watch(gen, stop_page=page)   # returns, no LabError: the results get collected
+        self.assertEqual(stop.by, "grafana")
+        self.assertGreaterEqual(self.clock[0] - 1000.0, generators.STOP_TIMEOUT)
+
+    def test_a_failed_poll_does_not_stop_the_test(self):
+        # generator b has 40 old errors (1.2 % of its requests) and no new ones; one failed poll of b must not make
+        # the next sample count its whole history as errors of the last 10 s
+        a = FakeGen([(i * 100, 0) for i in range(40)])
+        b = FakeGen([(3400 + i * 10, 40) for i in range(40)])
+
+        def polled(gen, fail_at=None):
+            base = gen.poll
+
+            def poll():
+                _, s, txt, st = base()
+                return gen.i > 12, s, ("" if gen.i == fail_at else txt), st   # "" = the exec failed
+            return poll
+        a.poll, b.poll = polled(a), polled(b, fail_at=2)
+        self.assertIsNone(self.run_watch(a, b, autostop=AutoStop(CFG)))
+        self.assertIsNone(a.stop)
+
+    def test_client_errors_never_stop_the_test(self):
+        gen = FakeGen([(i * 100, 0) for i in range(30)])
+        base = gen.poll
+
+        def with_400s():   # half of the answers are 400 (insufficient funds): client errors, not server errors
+            done, s, txt, st = base()
+            n = gen.i * 50
+            txt += f'morfeo_requests_total{{run="r",stage="main",endpoint="POST /x",code="400",result="client_4xx"}} {n}\n'
+            return gen.i > 20, s, txt, st
+        gen.poll = with_400s
+        self.assertIsNone(self.run_watch(gen, autostop=AutoStop(CFG)))
+        self.assertEqual(generators.parse_exporter([with_400s()[2]])["fail"], 0)
 
     def test_autostop_writes_the_reason_in_the_pods(self):
         gen = FakeGen([(i * 100, 0 if i < 3 else (i - 2) * 30) for i in range(40)])
