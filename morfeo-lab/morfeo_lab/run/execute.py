@@ -19,6 +19,7 @@ from ..console import LIVE, dim, info, kv, ok, step, task, warn
 from ..deploy import app_pods, reset_data, restart_app, wait_ready
 from ..dashboard import JMETER, SERVER
 from ..errors import LabError
+from ..killswitch import clear_marker, kill_url
 from ..images import Images, generator_image
 from ..kube import Kube, render
 from ..shell import cmd_name
@@ -162,6 +163,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
         # ---- start: until the load starts, any problem or Ctrl+C removes the job
         kube.kubectl("delete", "job", job, "-n", ns_gen, "--ignore-not-found", "--wait=true", capture=True, quiet=True,
                      check=False)
+        clear_marker(kube, ns_gen)   # a kill of an earlier test is not a kill of this one
         kube.apply(manifest)
         try:
             with task(f"Preparing {count} load generators" if count != 1 else "Preparing the load generator",
@@ -214,6 +216,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
             kv("JMeter view", grafana_link(lab, run_id, s.slug, *window, view=JMETER))
         auto = AutoStop(autostop) if autostop else None
         kv("Stop", f"Ctrl+C · {cmd_name()} stop" + (f" · {stop_page.url}" if stop_page else ""))
+        kv("Kill", f"{cmd_name()} kill · {kill_url(lab)}  (emergency: at once, the results are lost)")
         kv("Autostop", auto.describe() if auto else "off")
         if stop_page:
             stop_page.running(s.title)

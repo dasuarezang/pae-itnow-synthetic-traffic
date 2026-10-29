@@ -213,8 +213,10 @@ morfeo-lab run scenarios\plan-demo-10min.jmx --generators 1 --tag demo
 `run` escribe en la consola dos enlaces de Grafana de esa prueba: `Live view`
 (vista **Server**: cómo responde la aplicación y qué consume) y `JMeter view`
 (vista **JMeter**: la carga que se está inyectando y los generadores). Arriba
-de cada vista hay un enlace a la otra, y las dos tienen el botón rojo **Stop the
-test**. También escribe una barra de progreso con peticiones por segundo, p95 y
+de cada vista hay un enlace a la otra, y las dos tienen arriba dos botones: **Stop the
+test** (ámbar: para la prueba y conserva los resultados) y **KILL JMETER** (rojo,
+de emergencia: un clic mata los generadores al momento, la carga se corta en un
+segundo y los resultados de esa prueba se pierden; también `morfeo-lab kill`). También escribe una barra de progreso con peticiones por segundo, p95 y
 errores. `Ctrl+C`, `morfeo-lab stop` o el botón la paran limpiamente y conservan
 los resultados parciales; si más del 1 % de las peticiones de 10 s son errores
 del servidor, se para sola.

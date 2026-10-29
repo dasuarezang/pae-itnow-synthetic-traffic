@@ -13,6 +13,7 @@ from ..config import Target
 from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
+from ..killswitch import Killed
 from ..images import Images
 from ..kube import Kube
 from ..paths import ROOT, rel
@@ -173,6 +174,14 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                     warn("Run interrupted: " + ("the remaining scenario is skipped" if left == 1
                                                 else f"the remaining {left} scenarios are skipped"))
                     break
+            except Killed as e:   # the emergency button: nothing to collect, and the run ends here
+                error(f"{s.path.name}: {e}")
+                summaries.append(_error_summary(run_dir, run_id, s.path, str(e), s.slug))
+                if i < n - 1:
+                    left = n - i - 1
+                    warn("Run killed: " + ("the remaining scenario is skipped" if left == 1
+                                           else f"the remaining {left} scenarios are skipped"))
+                break
             except LabError as e:
                 error(f"{s.path.name}: {e}")
                 summaries.append(_error_summary(run_dir, run_id, s.path, str(e), s.slug))

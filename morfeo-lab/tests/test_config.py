@@ -72,7 +72,8 @@ class LabFile(Folder):
     def test_partial_nested_override_keeps_the_rest(self):
         p = self.write("lab.yaml", {"cluster": {"ports": {"grafana": 3100}}})
         lab = config.load_lab(str(p))
-        self.assertEqual(lab["cluster"]["ports"], {"grafana": 3100, "prometheus": 9090, "app": 7070, "stop": 7071})
+        self.assertEqual(lab["cluster"]["ports"], {"grafana": 3100, "prometheus": 9090, "app": 7070, "stop": 7071,
+                                           "kill": 7072})
 
 
 class ApplicationFile(Folder):
