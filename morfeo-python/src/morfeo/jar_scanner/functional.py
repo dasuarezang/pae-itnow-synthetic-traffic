@@ -20,6 +20,12 @@ El detector recorre el bytecode igual que el de Javalin, sin simular la pila:
   el suyo), y una llamada o un campo que da un ``String`` deja un texto desconocido: un texto anterior nunca pasa
   por ruta.
 - Un predicado con ``or`` (``GET("/a").or(GET("/b"))``) da una ruta por cada lado.
+- Se siguen las variables locales con un texto (``String p = "/a"; GET(p)``) y los textos con que se llama a un
+  método que devuelve rutas (``crud("/users")``).
+- Un ``@Bean`` montado por otro también se recorre suelto (Spring registra los dos); un prefijo desconocido
+  (``path(variable)``) no se inventa: sus rutas se omiten con un aviso.
+- Contra jars corruptos u hostiles: una jerarquía cíclica se corta, cada método montado se calcula una vez, como
+  mucho se incluyen ``_MAX_ROUTES`` rutas, y un método ilegible solo pierde sus propias rutas.
 - Del handler (lambda o method reference, hasta tres niveles de llamadas) se leen ``pathVariable("x")``,
   ``param("x")``/``queryParam("x")`` y ``body(X.class)``/``bodyToMono(X.class)``.
 
@@ -28,6 +34,7 @@ Las rutas construidas en tiempo de ejecución no se pueden leer: se omiten con u
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 from morfeo.jar_scanner.bytecode import (
@@ -43,6 +50,7 @@ from morfeo.jar_scanner.bytecode import (
     iter_instructions,
 )
 from morfeo.jar_scanner.classfile import (
+    ACC_STATIC,
     ClassFile,
     ClassFormatError,
     ClassRef,
@@ -70,6 +78,12 @@ NOTE = "ruta funcional (RouterFunction)"
 _RETURNS_ROUTES = tuple(f")L{pkg}RouterFunction;" for pkg in PACKAGES)
 _STRING = "Ljava/lang/String;"
 _FIELDS = (OPCODES["getfield"], OPCODES["getstatic"])
+# astore/aload con el hueco en el operando (None) o en el propio código de operación (astore_0…)
+_ASTORE = {OPCODES["astore"]: None} | {OPCODES[f"astore_{i}"]: i for i in range(4)}
+_ALOAD = {OPCODES["aload"]: None} | {OPCODES[f"aload_{i}"]: i for i in range(4)}
+_TEXT_TYPES = {"java.lang.String", "java.lang.Object", "java.lang.CharSequence"}
+_BEAN = "org.springframework.context.annotation.Bean"
+_MAX_ROUTES = 10_000   # rutas funcionales de un método: uno que monta lo mismo una y otra vez no lo agota todo
 
 _PARAM_CALLS = {"pathVariable": "path", "param": "query", "queryParam": "query", "queryParams": "query"}
 _BODY_CALLS = {"body", "bodyToMono", "bodyToFlux"}
@@ -90,7 +104,9 @@ class _Route:
 
 @dataclass
 class _State:
-    texts: list[str | None] = field(default_factory=list)   # textos cargados desde la última ruta (None: concatenación)
+    texts: list[str | None] = field(default_factory=list)   # textos cargados desde la última ruta (None: desconocido)
+    locals: dict[int, str | None] = field(default_factory=dict)   # variables locales con un texto: String p = "/a"
+    fresh: bool = False   # la instrucción anterior dejó un texto encima de la pila
     pending: list[tuple[str, str | None]] = field(default_factory=list)   # RequestPredicates.GET("/x")…
     paths: list[tuple[str | None, int]] = field(default_factory=list)     # RequestPredicates.path("/x"), posición
     target: _Target | None = None
@@ -120,16 +136,27 @@ class FunctionalScanner:
         self.load = load
         self.schemas = schemas
         self.warnings = warnings
+        self._mounted_routes: dict[tuple[tuple[str, str, str], tuple[str | None, ...]], list[Endpoint]] = {}
+        self._routes = 0
+        self._full = False
 
     def endpoints(self) -> list[Endpoint]:
         if not any(_api(name) for cls in self.classes for name in cls.constant_pool.class_names()):
             return []
-        nested = self._nested_lambdas() | self._mounted_methods()
+        skip = self._nested_lambdas() | self._mounted_methods()
         out: list[Endpoint] = []
         for cls in self.classes:
             for m in cls.methods:
-                if (cls.this_class, m.name, m.descriptor) not in nested:
-                    self._scan(cls, m, "", out, 0)
+                if (cls.this_class, m.name, m.descriptor) in skip:
+                    continue
+                found: list[Endpoint] = []
+                self._routes, self._full = 0, False   # el tope de rutas es de cada método: uno hostil no deja sin
+                try:                                  # rutas a los demás
+                    self._scan(cls, m, "", found, 0)
+                except ClassFormatError as exc:   # un operando corrupto: se pierde ese método, no todo el escaneo
+                    self.warnings.append(f"{cls.name}.{m.name}: bytecode ilegible ({exc}); sus rutas no se incluyen")
+                    continue
+                out.extend(found)
         return out
 
     # -- bytecode ---------------------------------------------------------------
@@ -171,40 +198,75 @@ class FunctionalScanner:
         for cls in self.classes:
             for m in cls.methods:
                 last: _Target | None = None
-                for ins in self._instructions(cls, m):
-                    if ins.opcode == INVOKEDYNAMIC:
-                        last = self._lambda_target(cls, ins.operands[0]) or last
-                    elif ins.opcode in (INVOKEVIRTUAL, INVOKEINTERFACE):
-                        ref = cls.constant_pool.member_ref(ins.operands[0])
-                        if _api(ref.owner) == "RouterFunctions$Builder" and ref.name in ("path", "nest") and last:
-                            found.add((last.owner, last.name, last.descriptor))
-                            last = None
+                try:
+                    for ins in self._instructions(cls, m):
+                        if ins.opcode == INVOKEDYNAMIC:
+                            last = self._lambda_target(cls, ins.operands[0]) or last
+                        elif ins.opcode in (INVOKEVIRTUAL, INVOKEINTERFACE):
+                            ref = cls.constant_pool.member_ref(ins.operands[0])
+                            if _api(ref.owner) == "RouterFunctions$Builder" and ref.name in ("path", "nest") and last:
+                                found.add((last.owner, last.name, last.descriptor))
+                                last = None
+                except ClassFormatError:
+                    continue   # _scan avisa al recorrer ese método
         return found
 
     def _mounted_methods(self) -> set[tuple[str, str, str]]:
         """Métodos de la aplicación que devuelven rutas y que otro método monta (``nest(path("/v1"), common())``):
-        se recorren desde donde se montan, con su prefijo, no sueltos."""
-        found: set[tuple[str, str, str]] = set()
+        se recorren desde donde se montan, con su prefijo, no sueltos.
+
+        Un ``@Bean`` siempre se recorre también suelto, porque Spring lo registra aunque otro lo monte. Si un grupo
+        de métodos solo se monta entre sí (``a`` monta ``b`` y ``b`` monta ``a``), uno de ellos se recorre suelto
+        para que sus rutas no se pierdan."""
+        calls: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {}
+        beans: set[tuple[str, str, str]] = set()
         for cls in self.classes:
             for m in cls.methods:
-                for ins in self._instructions(cls, m):
-                    if ins.opcode in (INVOKESTATIC, INVOKEVIRTUAL, INVOKEINTERFACE, INVOKESPECIAL):
-                        ref = cls.constant_pool.member_ref(ins.operands[0])
-                        if not ref.descriptor.endswith(_RETURNS_ROUTES):
-                            continue
-                        resolved = self._resolve(_Target(ref.owner, ref.name, ref.descriptor))
-                        if resolved is None:
-                            continue
-                        owner, method = resolved
-                        if (owner.this_class, method.name) != (cls.this_class, m.name):   # rec(n) llama a rec
-                            found.add((owner.this_class, method.name, method.descriptor))
-        return found
+                here = (cls.this_class, m.name, m.descriptor)
+                if _BEAN in {a.type_name for a in m.annotations}:
+                    beans.add(here)
+                callees = calls.setdefault(here, set())
+                try:
+                    for ins in self._instructions(cls, m):
+                        if ins.opcode in (INVOKESTATIC, INVOKEVIRTUAL, INVOKEINTERFACE, INVOKESPECIAL):
+                            ref = cls.constant_pool.member_ref(ins.operands[0])
+                            if not ref.descriptor.endswith(_RETURNS_ROUTES):
+                                continue
+                            resolved = self._resolve(_Target(ref.owner, ref.name, ref.descriptor))
+                            if resolved is not None:
+                                owner, method = resolved
+                                callee = (owner.this_class, method.name, method.descriptor)
+                                if callee != here:   # rec(n) se llama a sí mismo: sigue siendo raíz
+                                    callees.add(callee)
+                except ClassFormatError:
+                    continue
+        mounted = set().union(*calls.values()) - beans
+        reached: set[tuple[str, str, str]] = set()
+
+        def visit(start: tuple[str, str, str]) -> None:
+            todo = [start]
+            while todo:
+                key = todo.pop()
+                if key not in reached:
+                    reached.add(key)
+                    todo.extend(calls.get(key, ()))
+
+        for key in sorted(calls):
+            if key not in mounted:
+                visit(key)
+        for key in sorted(mounted):   # ciclos que ninguna raíz alcanza: uno de cada uno pasa a ser raíz
+            if key not in reached:
+                mounted.discard(key)
+                visit(key)
+        return mounted
 
     def _resolve(self, target: _Target) -> tuple[ClassFile, MemberInfo] | None:
         """El método de la aplicación al que va la llamada, buscándolo también en las superclases (``this.base()``
-        se compila con la subclase como dueña)."""
+        se compila con la subclase como dueña). Una jerarquía cíclica (un jar corrupto) se corta."""
         cls = self.by_name.get(target.owner)
-        while cls is not None:
+        seen: set[str] = set()
+        while cls is not None and cls.this_class not in seen:
+            seen.add(cls.this_class)
             method = cls.find_method(target.name, target.descriptor)
             if method is not None:
                 return cls, method
@@ -214,30 +276,49 @@ class FunctionalScanner:
     # -- rutas ------------------------------------------------------------------
 
     def _scan(self, cls: ClassFile, m: MemberInfo, prefix: str, out: list[Endpoint], depth: int,
-              mounting: tuple[tuple[str, str, str], ...] = ()) -> None:
+              mounting: tuple[tuple[str, str, str], ...] = (), given: tuple[str | None, ...] = ()) -> None:
+        """Las rutas que declara un método. ``given``: los textos de los argumentos ``String`` con que se llamó (un
+        helper ``crud("/users")`` montado desde otro método)."""
         cp = cls.constant_pool
         here = (cls.this_class, m.name, m.descriptor)
-        st = _State()
+        st = _State(locals=_string_parameters(m, given))
         routes: list[_Route] = []
+
+        def where() -> str:
+            return f"{cls.name}.{m.name}"
 
         def emit(*found: tuple[str, str | None]) -> None:
             for method, path in found:
                 if path is None:
-                    self.warnings.append(
-                        f"{cls.name}.{m.name}: ruta funcional {method} construida en tiempo de ejecución; no se incluye")
-                else:
+                    self.warnings.append(f"{where()}: ruta funcional {method} construida en tiempo de ejecución; "
+                                         "no se incluye")
+                elif self._room():
                     routes.append(_Route(self._endpoint(method, cls, m, st.target), path))
             st.reset()
 
         for ins in self._instructions(cls, m):
             op = ins.opcode
+            fresh = False   # ¿esta instrucción ha dejado un texto encima de la pila?
             if op in (LDC, LDC_W):
                 value = cp.value(ins.operands[0])
                 if isinstance(value, str):
                     st.texts.append(value)
+                    fresh = True
             elif op in _FIELDS:
                 if cp.member_ref(ins.operands[0]).descriptor == _STRING:
                     st.texts.append(None)   # un campo: su valor se conoce en tiempo de ejecución
+                    fresh = True
+            elif op in _ASTORE:
+                slot = _ASTORE[op] if _ASTORE[op] is not None else ins.operands[0]
+                if st.fresh and st.texts:
+                    st.locals[slot] = st.texts.pop()   # String p = "/a"
+                else:
+                    st.locals.pop(slot, None)
+            elif op in _ALOAD:
+                slot = _ALOAD[op] if _ALOAD[op] is not None else ins.operands[0]
+                if slot in st.locals:
+                    st.texts.append(st.locals[slot])
+                    fresh = True
             elif op == INVOKEDYNAMIC:
                 target = self._lambda_target(cls, ins.operands[0])
                 if target is not None:
@@ -245,17 +326,28 @@ class FunctionalScanner:
                 elif self._is_concat(cls, ins.operands[0]):
                     st.take_texts(_string_args(cp.dynamic(ins.operands[0]).descriptor))
                     st.texts.append(None)
+                    fresh = True
             elif op in (INVOKESTATIC, INVOKEVIRTUAL, INVOKEINTERFACE, INVOKESPECIAL):
                 ref = cp.member_ref(ins.operands[0])
                 api = _api(ref.owner)
                 name, desc = ref.name, ref.descriptor
-                args = st.take_texts(_string_args(desc))   # cada llamada se lleva sus argumentos String
                 if api is None:
+                    # una llamada se lleva sus argumentos String; un último argumento Object (List.of("x"),
+                    # map.get("k")) solo si la instrucción anterior acaba de cargar ese texto: requireNonNull(h) de
+                    # un h::hello no se lleva la ruta que espera debajo
+                    kinds = _text_parameters(desc)
+                    last_object = bool(kinds) and not kinds[-1] and st.fresh and _last_is_text(desc)
+                    strings = tuple(st.take_texts(kinds.count(True)))
+                    if last_object:
+                        st.take_texts(1)
                     if desc.endswith(_RETURNS_ROUTES):
-                        self._mount(cls, m, _Target(ref.owner, name, desc), routes, depth, mounting + (here,))
+                        self._mount(cls, m, _Target(ref.owner, name, desc), routes, depth, mounting + (here,), strings)
                     elif desc.endswith(")" + _STRING):
                         st.texts.append(None)   # el resultado de una llamada: desconocido
+                        fresh = True
+                    st.fresh = fresh
                     continue
+                args = st.take_texts(_string_args(desc))
                 if api == "RequestPredicates":
                     if name in HTTP_METHODS and args:
                         st.pending.append((name, args[0]))
@@ -265,8 +357,12 @@ class FunctionalScanner:
                     emit(*st.pending)   # GET("/a").or(GET("/b")): una ruta por cada lado
                 elif api in ("RouterFunctions", "RouterFunction") and name in ("nest", "andNest") and st.paths:
                     text, since = st.paths.pop()
+                    if text is None:   # nest(path(variable), …): sin el prefijo, las rutas serían otras
+                        self.warnings.append(f"{where()}: prefijo de nest construido en tiempo de ejecución; "
+                                             f"no se incluyen {len(routes) - since} rutas")
+                        del routes[since:]
                     for r in routes[since:]:
-                        r.path = join_paths(text or "", r.path)
+                        r.path = join_paths(text, r.path)
                 elif api == "RouterFunctions$Builder" and name in HTTP_METHODS:
                     if args:
                         # GET("/x", h) o GET("/x", accept(…), h): el predicado ya se llevó sus textos
@@ -282,36 +378,66 @@ class FunctionalScanner:
                         text = args[0] if args else None
                     else:   # nest(path("/x"), …) añade un prefijo; nest(accept(JSON), …), ninguno
                         text = st.paths.pop()[0] if st.paths else ""
-                    group = st.target
-                    if text is not None and group is not None and depth < _MAX_DEPTH:
-                        group_cls = self.by_name.get(group.owner)
-                        group_m = group_cls.find_method(group.name, group.descriptor) if group_cls else None
-                        if group_cls is not None and group_m is not None:
-                            nested: list[Endpoint] = []
-                            self._scan(group_cls, group_m, "", nested, depth + 1)
-                            routes.extend(_Route(e, join_paths(text, e.path)) for e in nested)
+                    self._group(cls, m, st.target, text, routes, depth)
                     st.reset()
+            st.fresh = fresh
         for r in routes:
             r.endpoint.path = join_paths(prefix, r.path) if (prefix or r.path) else "/"
             out.append(r.endpoint)
 
+    def _group(self, cls: ClassFile, m: MemberInfo, group: _Target | None, text: str | None, routes: list[_Route],
+               depth: int) -> None:
+        """``Builder.path("/x", b -> …)`` y ``Builder.nest(…, b -> …)``: las rutas del lambda, con el prefijo."""
+        if group is None:
+            return
+        if text is None:
+            self.warnings.append(f"{cls.name}.{m.name}: prefijo de un grupo de rutas construido en tiempo de "
+                                 "ejecución; sus rutas no se incluyen")
+            return
+        if depth >= _MAX_DEPTH:
+            self.warnings.append(f"{cls.name}.{m.name}: grupos de rutas anidados a más de {_MAX_DEPTH} niveles; "
+                                 "no se siguen")
+            return
+        group_cls = self.by_name.get(group.owner)
+        group_m = group_cls.find_method(group.name, group.descriptor) if group_cls else None
+        if group_cls is not None and group_m is not None:
+            nested: list[Endpoint] = []
+            self._scan(group_cls, group_m, "", nested, depth + 1)
+            routes.extend(_Route(e, join_paths(text, e.path)) for e in nested)
+
+    def _room(self) -> bool:
+        """Cabe otra ruta: un jar que monta lo mismo una y otra vez se corta en ``_MAX_ROUTES`` con un aviso."""
+        if self._routes < _MAX_ROUTES:
+            self._routes += 1
+            return True
+        if not self._full:
+            self._full = True
+            self.warnings.append(f"un método declara más de {_MAX_ROUTES} rutas funcionales: el resto no se incluye")
+        return False
+
     def _mount(self, cls: ClassFile, m: MemberInfo, target: _Target, routes: list[_Route], depth: int,
-               mounting: tuple[tuple[str, str, str], ...]) -> None:
+               mounting: tuple[tuple[str, str, str], ...], given: tuple[str | None, ...]) -> None:
         """Las rutas que devuelve otro método de la aplicación, en su sitio: un ``nest`` posterior les añade el
-        prefijo. No tiene límite de profundidad propio (una cadena de métodos se sigue entera); un método que ya se
-        está montando (recursión) no se vuelve a montar."""
+        prefijo. Una cadena de métodos se sigue entera; un método que ya se está montando (recursión) no se vuelve
+        a montar, y lo que da cada método con cada argumento se calcula una sola vez."""
         resolved = self._resolve(target)
         if resolved is None:
             return
         owner, method = resolved
         key = (owner.this_class, method.name, method.descriptor)
-        if key in mounting or len(mounting) > _MAX_MOUNTS:
-            if key not in mounting:
-                self.warnings.append(f"{cls.name}.{m.name}: rutas montadas a más de {_MAX_MOUNTS} niveles; no se siguen")
+        if key in mounting:
             return
-        mounted: list[Endpoint] = []
-        self._scan(owner, method, "", mounted, depth, mounting)
-        routes.extend(_Route(e, e.path) for e in mounted)
+        if len(mounting) > _MAX_MOUNTS:
+            self.warnings.append(f"{cls.name}.{m.name}: rutas montadas a más de {_MAX_MOUNTS} niveles; no se siguen")
+            return
+        cached = self._mounted_routes.get((key, given))
+        if cached is None:
+            cached = []
+            self._scan(owner, method, "", cached, depth, mounting, given)
+            self._mounted_routes[(key, given)] = cached
+        for e in cached:
+            if self._room():
+                routes.append(_Route(copy.deepcopy(e), e.path))
 
     # -- handlers ---------------------------------------------------------------
 
@@ -323,7 +449,10 @@ class FunctionalScanner:
             return e
         e = Endpoint(method, "", FRAMEWORK_SPRING, target.owner.replace("/", "."), target.name, target.descriptor)
         e.add_note(NOTE)
-        self._analyze(target, e, 0, set())
+        try:
+            self._analyze(target, e, 0, set())
+        except ClassFormatError:
+            e.add_note("handler ilegible: sin parámetros ni cuerpo")
         return e
 
     def _analyze(self, target: _Target, e: Endpoint, depth: int, seen: set[_Target]) -> None:
@@ -376,6 +505,42 @@ def _string_args(descriptor: str) -> int:
     except SignatureError:
         return 0
     return sum(1 for p in params if p.kind == "class" and p.name == "java.lang.String")
+
+
+def _text_parameters(descriptor: str) -> list[bool]:
+    """Los parámetros de una llamada que pueden recibir un texto (String, Object, CharSequence), en orden: True si
+    es String."""
+    try:
+        params, _ = parse_method_descriptor(descriptor)
+    except SignatureError:
+        return []
+    return [p.name == "java.lang.String" for p in params if p.kind == "class" and p.name in _TEXT_TYPES]
+
+
+def _last_is_text(descriptor: str) -> bool:
+    """El último parámetro de la llamada es Object o CharSequence (no un int ni otra clase)."""
+    try:
+        params, _ = parse_method_descriptor(descriptor)
+    except SignatureError:
+        return False
+    return bool(params) and params[-1].kind == "class" and params[-1].name in _TEXT_TYPES - {"java.lang.String"}
+
+
+def _string_parameters(m: MemberInfo, given: tuple[str | None, ...]) -> dict[int, str | None]:
+    """Huecos de variable local de los parámetros String del método, con el texto con que se le llamó (o None)."""
+    try:
+        params, _ = parse_method_descriptor(m.descriptor)
+    except SignatureError:
+        return {}
+    slots: dict[int, str | None] = {}
+    slot = 0 if m.access_flags & ACC_STATIC else 1
+    strings = 0
+    for p in params:
+        if p.kind == "class" and p.name == "java.lang.String":
+            slots[slot] = given[strings] if strings < len(given) else None
+            strings += 1
+        slot += 2 if p.kind == "primitive" and p.name in ("long", "double") else 1
+    return slots
 
 
 def _type(class_desc: str) -> JavaType:

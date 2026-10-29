@@ -157,3 +157,93 @@ def test_an_endless_inheritance_chain_does_not_exhaust_the_stack() -> None:
     chain = {f"c/C{i}": _Cls(f"c/C{i}", f"c/C{i + 1}") for i in range(5000)}
     found = ancestors(chain["c/C0"], chain.get)  # type: ignore[arg-type]
     assert 0 < len(found) <= 70
+
+
+# ---------------------------------------------------------------- tercera revisión: textos, @Bean, jars hostiles
+@pytest.fixture(scope="module")
+def fn2(jars: Any) -> dict[str, Any]:
+    return scan_jar(jars.regress_fn2)
+
+
+def test_where_the_text_of_a_route_comes_from(fn2: dict[str, Any]) -> None:
+    ids = {i for i in by_id(fn2) if not i.endswith(("/x", "/a", "/b")) and "/a/" not in i and "/b/" not in i}
+    assert {"GET /a1", "GET /a2", "GET /a3", "POST /a3", "GET /final", "GET /a10",   # locales y constantes
+            "GET /users14", "POST /users14",                                         # crud("/users14")
+            "GET /a15", "GET /a15q",
+            "GET /cyA", "GET /cyB", "GET /ov", "GET /v1/users", "GET /v2/users",
+            "GET /people", "GET /v1/people", "GET /v/inh"} <= ids
+    # never an invented route: format(), StringBuilder, a parameter, a field, map.get("k16"), List.of("junk1")
+    assert not ids & {"GET /x", "GET /a4/%s", "GET /a7", "GET /junk1", "GET /k16", "GET /x12", "GET /x13",
+                      "GET /users", "GET /nonfinal", "GET /field"}
+
+
+def test_a_handler_is_not_crossed_between_two_local_paths(fn2: dict[str, Any]) -> None:
+    q = by_id(fn2)["GET /a15q"]
+    assert q["source"]["method"] == "q" and {p["name"] for p in q["params"]} == {"page"}
+
+
+def test_an_unknown_prefix_is_reported_not_invented(fn2: dict[str, Any]) -> None:
+    w = "\n".join(fn2["warnings"])
+    assert "Texts.a12: prefijo de un grupo de rutas construido en tiempo de ejecución" in w
+    assert "Texts.a13: prefijo de nest construido en tiempo de ejecución" in w
+
+
+def test_a_jar_that_mounts_routes_exponentially_ends_quickly(fn2: dict[str, Any]) -> None:
+    # Bomb: 3^16 routes. The scan of the whole jar already ran in the fixture; it stops at the route budget
+    assert any("más de 10000 rutas funcionales: el resto no se incluye" in w for w in fn2["warnings"])
+    assert len(fn2["endpoints"]) <= 10_200
+
+
+def _scan_within(jar: Any, seconds: float) -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(scan_jar, jar).result(timeout=seconds)
+
+
+def _patched_jar(tmp_path: Any, classes: Any, name: str, patch: Any) -> Any:
+    import zipfile
+    data = bytearray((classes / "com/example/regress/fn2" / f"{name}.class").read_bytes())
+    patch(data)
+    jar = tmp_path / "corrupt.jar"
+    with zipfile.ZipFile(jar, "w") as z:
+        z.writestr(f"com/example/regress/fn2/{name}.class", bytes(data))
+        beans = (classes / "com/example/regress/fn2/Beans.class").read_bytes()
+        z.writestr("com/example/regress/fn2/Beans.class", beans)
+    return jar
+
+
+def test_a_class_that_is_its_own_superclass_does_not_hang_the_scan(jars: Any, tmp_path: Any) -> None:
+    import struct
+    from morfeo.jar_scanner.classfile import parse_class
+
+    def own_super(data: bytearray) -> None:
+        cp = parse_class(bytes(data)).constant_pool
+        index = {cp.class_name(i): i for i in range(1, len(cp)) if cp.tag(i) == 7}
+        this, sup = index["com/example/regress/fn2/Sub6"], index["com/example/regress/fn2/Base6"]
+        pos = data.find(struct.pack(">HH", this, sup))
+        data[pos + 2:pos + 4] = struct.pack(">H", this)
+
+    doc = _scan_within(_patched_jar(tmp_path, jars.regress_fn2_classes, "Sub6", own_super), 30)
+    assert "GET /people" in by_id(doc)
+
+
+def test_a_corrupt_operand_loses_only_its_method(jars: Any, tmp_path: Any) -> None:
+    import struct
+    from morfeo.jar_scanner.classfile import parse_class
+
+    def corrupt_getstatic(data: bytearray) -> None:   # a6(): getstatic nonFinal → points at a Utf8 entry
+        cp = parse_class(bytes(data)).constant_pool
+        field = next(i for i in range(1, len(cp)) if cp.tag(i) == 9 and cp.member_ref(i).name == "nonFinal")
+        utf8 = next(i for i in range(1, len(cp)) if cp.tag(i) == 1)
+        pos = data.find(b"\xb2" + struct.pack(">H", field))
+        data[pos + 1:pos + 3] = struct.pack(">H", utf8)
+
+    doc = _scan_within(_patched_jar(tmp_path, jars.regress_fn2_classes, "Texts", corrupt_getstatic), 30)
+    ids = set(by_id(doc))
+    assert {"GET /a1", "GET /people", "GET /v1/people"} <= ids   # the rest of the jar is still scanned
+    assert any("ilegible" in w for w in doc["warnings"])
+
+
+def test_a_bound_method_reference_keeps_the_route(fn2: dict[str, Any]) -> None:
+    # h::hello compiles to Objects.requireNonNull(h): that call must not take the route's text
+    assert {"GET /bound", "GET /grp/{id}", "GET /grp"} <= set(by_id(fn2))
