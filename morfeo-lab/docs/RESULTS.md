@@ -98,7 +98,8 @@ The application's own log (`app/traffic.jsonl`) lets the lab cross-check the gen
 - **JMeter report** (`jmeter-report/index.html`): the official JMeter dashboard of the whole scenario, every generator merged.
 - **Flame graph** (`profile/flamegraph.html`): where the CPU of the application went in the steady state.
 - **Grafana** (`morfeo-lab open grafana`): live view during the run and history of previous ones; a link per scenario
-  opens it on the right time range.
+  opens it on the right time range. Two views, linked at the top: **Server** (how the application answers and what it
+  spends) and **JMeter** (the load being injected and the load generators). Both have the **Stop the test** button.
 - **`endpoints.csv`**, **`timeseries.csv`**, **`junit.xml`**, **`raw/`**: for your own analysis or CI.
 
 ## Comparing runs
