@@ -104,11 +104,18 @@ Esperado:
 - En el informe (`morfeo-lab open`): la sección "Where it failed" con el primer 503, la sesión, la tabla de endpoints y
   el log de la app (deberían salir errores de conexión con la base de datos, del pool Hikari).
 
-Después volved a poner la base de datos:
+Después volved a poner la base de datos y reiniciad la app:
 
 ```powershell
 kubectl -n morfeo-app scale deployment/postgres --replicas=1
+kubectl -n morfeo-app rollout status deployment/postgres
+kubectl -n morfeo-app rollout restart deployment/app
+kubectl -n morfeo-app rollout status deployment/app
 ```
+
+El reinicio hace falta porque PostgreSQL guarda los datos en un `emptyDir`: vuelve vacío, sin la tabla `cuentas`.
+Las tablas las crea la app al arrancar (`schema.sql`), y `reset.sql` solo las vacía. Sin reiniciar la app, el
+siguiente `run` falla con `relation "cuentas" does not exist`. `morfeo-lab deploy bank-api` también sirve.
 
 ### 4. Parada manual
 
@@ -153,3 +160,45 @@ informe sigue mostrando el primer error y la tabla de endpoints.
 - En git, el lanzador de Linux `morfeo-lab/morfeo-lab` no tiene permiso de ejecución y `./morfeo-lab` da "Permission
   denied". Se arregla con `git update-index --chmod=+x morfeo-lab/morfeo-lab`. Es del punto "Entorno Linux" del
   feedback; no se ha tocado aquí.
+
+## Resultado de la integración
+
+**29 Oct 2026**, PC de Jan (Windows 11 Pro, Docker Desktop 29.8.2 con WSL 2, kind 0.27.0, kubectl 1.37.1,
+JDK 21, 12 GB para WSL). Lab ejecutado desde la rama `boton-rojo` con el jar de `main` (backend sin cambios).
+Lo hizo la instancia de Jan.
+
+| Paso | Resultado | Ejecución en `results/` |
+|---|---|---|
+| 1. Tests sin clúster | **OK**: 192 tests, `OK (skipped=8)`. Antes hubo que instalar `requirements-dev.txt` en el venv del lab (faltaba `jsonschema`). | — |
+| 2. Actualizar el lab | **OK**: `up` reconstruyó la imagen del generador (8 min 55 s). En Grafana salen el enlace "Stop the test", el botón rojo de Overview y las dos anotaciones. | — |
+| 3. Parada automática | **OK**: PostgreSQL a 0 réplicas a 1:54 de prueba; "Automatic stop" a los 10 s (66,7 % de errores en 10 s, 26 de 39, sobre todo `GET /api/saldo/{id}` 503). Informe con "Where it failed": primer 503 en `POST /api/retirada`, cliente `user_018` y su sesión, tabla de endpoints y `app/around-first-error.log` con los avisos de Hikari (`terminating connection due to administrator command`). En Prometheus las dos métricas nuevas y en Grafana las dos marcas (captura abajo). | `20261029-112815-autostop` |
+| 4a. Parada desde la terminal | **OK**: `morfeo-lab stop --reason "..."` desde otra terminal; el `run` la recoge, para y el informe dice "Stopped at 1:32 · prueba de parada desde la terminal". Sin errores de servidor, "Where it failed" solo muestra la parada. Veredicto "Passed with warnings" (resultados parciales). | `20261029-113326-manual-terminal` |
+| 4b. Parada desde Grafana | **OK**: GET de `http://localhost:7071/stop` enseña la página sin parar nada; el POST del botón para la prueba ("Stopped by hand from the stop page (Grafana)"). El servidor escucha solo en 127.0.0.1. Probado con la petición que hace el botón, no con un clic en un navegador. | `20261029-113724-manual-grafana` |
+| 5. Sin parada automática | **OK**: `Autostop off`, la prueba llega al final (10 min 36 s) con un 85,8 % de errores; el informe muestra el primer error y la tabla de endpoints. | `20261029-114127-no-autostop` |
+
+![Grafana del paso 3: botón rojo, marca naranja del primer error y roja de la parada](img/boton-rojo-grafana-autostop.png)
+
+### Qué se arregló en esta rama
+
+- **Guía, paso 3:** al volver a poner PostgreSQL hay que reiniciar la app (ver el paso 3). Sin eso, el paso 4 fallaba
+  con `relation "cuentas" does not exist`.
+- **`images/generator/jtl_exporter.py`:** el comentario de `TRANSACTION` había acabado al final de la línea de
+  `FAILURES`. Solo cambia el comentario, pero cambia el hash de la imagen: el próximo `up` reconstruye el generador.
+
+### Observaciones y pendiente
+
+- Con la base de datos caída, la app deja de estar *ready* y Kubernetes la saca del Service: casi todos los errores
+  del paso 5 son `ConnectTimeoutException` o `HttpHostConnectException` y no 503. El diagnóstico lo dice ("The load
+  generators could not reach the application"); es lo esperable, no un fallo del botón.
+- La página de parada acepta un POST de formulario sin token: una web abierta en el mismo PC podría parar una prueba
+  local. Riesgo bajo (solo para una prueba del lab); se puede cerrar comprobando la cabecera `Origin`.
+- El color rojo de la línea en vivo del paso 5 no se pudo comprobar: la salida se guardó en un fichero sin colores.
+- Pendiente: merge de `boton-rojo` a `main`, cuando lo decida una persona.
+
+### Norma nueva del equipo (Jan, 29 Oct 2026)
+
+Para la otra instancia y las siguientes: **cada cambio nuevo, hecho ya o a partir de ahora, necesita un
+informe técnico de cómo se ha implementado, como informe técnico con el mismo estilo que los fijados**
+("Informe técnico morfeo-lab", "jar_scanner por dentro", "jmeter_plan por dentro"…). Qué hace, decisiones, cómo
+funciona por dentro con diagramas, ficheros tocados, pruebas y límites. Pendientes: `analyzer-spring` (de la otra
+instancia). El del botón rojo lo ha hecho esta instancia; el enlace está en `docs/REGISTRO-INSTANCIAS.md` de `main`.
