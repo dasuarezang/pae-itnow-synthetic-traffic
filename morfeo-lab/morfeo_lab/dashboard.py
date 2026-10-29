@@ -489,7 +489,6 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
                  stop_url: str = "http://localhost:7071/stop") -> dict:
     """The JMeter view: the load the generators are injecting, right now, and the generators themselves."""
     GEN = f'namespace="{ns_generators}",container="generator"'
-    ALL = f'{S},endpoint=~"$endpoint"'      # load stage and setUp
     L = Layout()
 
     # ============ Overview
@@ -501,7 +500,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
         stat("Requested users now", running(f"sum(morfeo_planned_users{{{S}}})"), "short", w=4, decimals=0,
              color="blue"),
         stat("Requests sent/s now", running(rate_req(window=NOW)), "reqps", w=4, decimals=1, color=C_OK),
-        stat("Requested requests/s now",
+        stat("Requested rate now",
              # only plans with a throughput or arrivals timer ask for a rate: none of them shows "–", not 0
              running(f"(sum(morfeo_planned_rps{{{S}}}) + sum(morfeo_planned_arrivals{{{S}}})) > 0"), "reqps", w=4,
              decimals=1, color=C_OK),
@@ -519,7 +518,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
              no_value="0"),
         stat("Peak virtual users in time range",
              f"max_over_time(sum(morfeo_active_threads{{{S}}})[{RANGE}:15s])", "short", w=6, decimals=0),
-        stat("Data received in time range", f"sum(increase(morfeo_bytes_received_total{{{S}}}[{RANGE}]))",
+        stat("Data received in time range (setUp included)", f"sum(increase(morfeo_bytes_received_total{{{S}}}[{RANGE}]))",
              "bytes", w=6),
     ], h=3)
 
@@ -547,8 +546,8 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
            [target(f"sum by (endpoint) (rate(morfeo_requests_total{{{E}}}[$__rate_interval]))", "{{endpoint}}",
                    "A")],
            "reqps", w=12, stack=True, legend_calcs=["mean", "max"], decimals=1),
-        ts("Requests sent per second: setUp and load",
-           [target(f"sum by (stage) (rate(morfeo_requests_total{{{ALL}}}[$__rate_interval]))", "{{stage}}", "A")],
+        ts("Requests sent per second: setUp and load (all endpoints)",
+           [target(f"sum by (stage) (rate(morfeo_requests_total{{{S}}}[$__rate_interval]))", "{{stage}}", "A")],
            "reqps", w=12, stack=True, legend_calcs=["mean", "max"], decimals=1,
            overrides=[colored("main", C_OK), colored("setup", C_MEM)]),
     ], h=8)
@@ -561,7 +560,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
                 f"clamp_min(sum(rate(morfeo_response_time_seconds_count{{{E}}}[$__rate_interval])), 1e-9)")
 
     L.line([
-        ts("Where the time of a request goes",
+        ts("Mean connect time, time to first byte and whole request",
            [target(per_request("morfeo_connect_time_seconds_sum"), "opening the connection", "A"),
             target(per_request("morfeo_first_byte_seconds_sum"), "until the first byte", "B"),
             target(mean_time(), "whole request", "C")],

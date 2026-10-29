@@ -229,8 +229,8 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
             stop = StopRequest("ctrl_c", "Stopped by hand with Ctrl+C in the terminal")
             in_parallel(lambda g: g.request_stop(stop.payload()), gens)
             with task("Stopping the generators", done="Generators stopped"):
-                watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, timeout=180,
-                      stopped=stop)
+                # no `timeout`: the stop deadline of watch() bounds the wait and keeps what the generators wrote
+                watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, stopped=stop)
         finally:
             if stop_page:
                 stop_page.running(None)
