@@ -72,9 +72,9 @@ class Page(unittest.TestCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.page.port}{path}", timeout=5) as r:
             return r.read().decode()
 
-    def post(self, data: bytes):
-        return urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.page.port}/stop", data=data),
-                                      timeout=5).read().decode()
+    def post(self, data: bytes, headers: dict | None = None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.page.port}/stop", data=data, headers=headers or {})
+        return urllib.request.urlopen(req, timeout=5).read().decode()
 
     def test_get_never_stops(self):
         self.page.running("Demo")
@@ -91,6 +91,20 @@ class Page(unittest.TestCase):
         self.page.running("Demo")
         with self.assertRaises(urllib.error.HTTPError):
             self.post(b"")
+        self.assertIsNone(self.page.take())
+
+    def test_the_page_itself_may_stop(self):
+        self.page.running("Demo")
+        self.post(b"confirm=1", {"Origin": f"http://localhost:{self.page.port}", "Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(self.page.take().by, "grafana")
+
+    def test_another_web_page_may_not(self):
+        self.page.running("Demo")
+        for headers in ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"},
+                        {"Origin": "http://localhost:3000"}):   # not even Grafana itself: the button opens the page
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.post(b"confirm=1", headers)
+            self.assertEqual(err.exception.code, 403)
         self.assertIsNone(self.page.take())
 
     def test_nothing_running(self):

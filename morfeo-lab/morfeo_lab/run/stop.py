@@ -115,7 +115,8 @@ button:hover {{ background: #a91f1f; }}
 
 class StopServer:
     """http://localhost:<port>/stop while `morfeo-lab run` runs: GET shows what is running and a button, POST asks for
-    the stop. It listens on 127.0.0.1 only. GET never stops anything, so a link preview cannot stop a test."""
+    the stop. It listens on 127.0.0.1 only. GET never stops anything, so a link preview cannot stop a test, and a POST
+    from another web page (another Origin) is refused."""
 
     def __init__(self, port: int):
         self.port = port
@@ -146,6 +147,9 @@ class StopServer:
             def do_POST(self):
                 if not self.path.startswith("/stop"):
                     self._send(404, b"not found", "text/plain")
+                    return
+                if not server.same_origin(self.headers.get("Origin"), self.headers.get("Sec-Fetch-Site")):
+                    self._send(403, b"the stop request must come from the stop page itself", "text/plain")
                     return
                 length = int(self.headers.get("Content-Length") or 0)
                 form = self.rfile.read(min(length, 4096)).decode(errors="replace")
@@ -179,6 +183,15 @@ class StopServer:
             self.httpd.shutdown()
             self.httpd.server_close()
             self.httpd = None
+
+    def same_origin(self, origin: str | None, fetch_site: str | None) -> bool:
+        """A browser sends Origin with every POST: only the stop page itself may stop the test, not another web page
+        open on this machine. Without Origin the request does not come from a page (curl, a script): allowed."""
+        if fetch_site and fetch_site not in ("same-origin", "none"):
+            return False
+        if not origin:
+            return True
+        return origin.rstrip("/") in (f"http://localhost:{self.port}", f"http://127.0.0.1:{self.port}")
 
     # -------------------------------------------------------------- state
     def running(self, scenario: str | None):
