@@ -119,6 +119,7 @@ class _OwnPortServer(ThreadingHTTPServer):
     """A port in use must fail the bind. On Windows SO_REUSEADDR lets a second socket take a port that is in use, so
     there the port is taken exclusively instead; elsewhere SO_REUSEADDR only allows reusing it right after a run."""
     allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
+    allow_reuse_port = False
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):

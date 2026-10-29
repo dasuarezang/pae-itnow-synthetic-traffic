@@ -6,6 +6,7 @@ import json
 import unittest
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from morfeo_lab.run import generators
 from morfeo_lab.run.stop import AutoStop, StopRequest, StopServer
@@ -200,6 +201,20 @@ class Watch(unittest.TestCase):
         stop = self.run_watch(gen, stop_page=page)   # returns, no LabError: the results get collected
         self.assertEqual(stop.by, "grafana")
         self.assertGreaterEqual(self.clock[0] - 1000.0, generators.STOP_TIMEOUT)
+
+    def test_after_ctrl_c_generators_that_do_not_stop_are_collected_anyway(self):
+        # the second watch of the Ctrl+C path (execute.py): the stop was already sent, JMeter never ends
+        gen = FakeGen([(i * 100, 0) for i in range(30)])
+        stuck = gen.poll
+        gen.poll = lambda: (False, *stuck()[1:])
+        ctrl_c = StopRequest("ctrl_c", "Stopped by hand with Ctrl+C in the terminal")
+        gen.request_stop(ctrl_c.payload())
+        stop = self.run_watch(gen, stopped=ctrl_c)   # returns, no LabError: the results get collected
+        self.assertEqual(stop.by, "ctrl_c")
+        self.assertGreaterEqual(self.clock[0] - 1000.0, generators.STOP_TIMEOUT)
+        call = Path(generators.__file__).with_name("execute.py").read_text(encoding="utf-8")
+        second_watch = call[call.index("except KeyboardInterrupt"):call.index("finally:", call.index("except KeyboardInterrupt"))]
+        self.assertNotIn("timeout=", second_watch)   # a shorter timeout there would raise before the stop deadline
 
     def test_a_failed_poll_does_not_stop_the_test(self):
         # generator b has 40 old errors (1.2 % of its requests) and no new ones; one failed poll of b must not make
