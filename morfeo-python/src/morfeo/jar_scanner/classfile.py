@@ -147,6 +147,10 @@ class ConstantPool:
     def class_name(self, index: int) -> str:
         return self.utf8(int(self._entry(index, CONSTANT_Class)[1]))
 
+    def class_names(self) -> list[str]:
+        """Nombres internos de todas las clases que cita la clase (entradas ``CONSTANT_Class``)."""
+        return [self.class_name(i) for i, e in enumerate(self._entries) if e is not None and e[0] == CONSTANT_Class]
+
     def string(self, index: int) -> str:
         return self.utf8(int(self._entry(index, CONSTANT_String)[1]))
 
