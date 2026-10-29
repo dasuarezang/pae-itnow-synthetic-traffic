@@ -128,21 +128,78 @@ El escáner lee el bytecode sin ejecutar la aplicación. Qué reconoce:
   - Anotaciones heredadas de interfaces, que es como genera el código
     OpenAPI generator.
   - El context-path de `application.properties` o `application.yml`.
+- Rutas funcionales (`RouterFunction`) de Web MVC y de WebFlux:
+  `route(GET("/x"), h)`, `andRoute`, el builder `route().GET("/x", h)` con
+  `path(...)` y `nest(...)` anidados, y `nest(path("/x"), ...)`. Del handler se
+  leen `pathVariable`, `param`/`queryParam` y `body`/`bodyToMono`.
+- Spring Data REST (si el jar incluye `spring-data-rest-webmvc`): los
+  repositorios publicados, con su ruta (la de `@RepositoryRestResource` o el
+  plural de la entidad: `Category` da `/categories`), `spring.data.rest.base-path`,
+  el CRUD (`GET`/`POST` de la colección, `GET`/`PUT`/`PATCH`/`DELETE` de `/{id}`),
+  la paginación y las consultas `/search/...` con sus `@Param`. Respeta
+  `exported = false`.
+- Proyectos de varios módulos: los jars de `BOOT-INF/lib` con clases en el
+  paquete de la clase principal (lo que Spring escanea) se incluyen solos.
+- WebFlux: `spring.webflux.base-path` en lugar del context-path.
+- Los endpoints de Actuator (`/actuator/...`) no se incluyen; si la aplicación
+  lo lleva, sale un aviso.
 - Javalin (la primera versión del backend del equipo lo usaba): rutas `app.get("/ruta", ...)`,
   `ApiBuilder`, y `ctx.bodyAsClass(...)` dentro del handler.
+- Jakarta REST (JAX-RS, `jakarta.ws.rs` y `javax.ws.rs`): Quarkus, Jersey,
+  Dropwizard, RESTEasy, Helidon MP y los servidores Jakarta EE.
+  - `@Path` en la clase o en una interfaz que implementa, `@GET`, `@POST`… y
+    métodos propios con `@HttpMethod`, localizadores de subrecursos.
+  - Parámetros `@PathParam`, `@QueryParam`, `@HeaderParam`, `@CookieParam`,
+    `@FormParam`, `@BeanParam` y `@DefaultValue`, y los de Quarkus REST
+    (`@RestPath`, `@RestQuery`, `@RestForm`…, o una variable de ruta sin anotar).
+  - Prefijo: `@ApplicationPath`, `quarkus.rest.path` y `quarkus.http.root-path`.
+  - Las interfaces con `@Path` que nadie implementa (clientes REST, como las de
+    `@RegisterRestClient`) no son endpoints: salen en un aviso.
+  - Quarkus: el uber-jar (`quarkus.package.jar.type=uber-jar`) o
+    `quarkus-app/quarkus-run.jar`, que lleva a `quarkus-app/app/`.
+- Micronaut: `@Controller`, `@Get`, `@Post`…, plantillas `{?max,offset}`,
+  `@PathVariable`, `@QueryValue`, `@Header`, `@Body` y parámetros sin anotar,
+  `micronaut.server.context-path`. Los clientes `@Client` no son endpoints.
 - DTO:
   - Campos, records y herencia.
   - Anotaciones de Jackson (`@JsonProperty`, `@JsonIgnore`) y de validación
     (`@NotBlank`, `@Size`, `@Min`, `@Pattern`...).
   - Un ejemplo de cuerpo que cumple esas restricciones.
 
-Probado con el jar del backend (4 de 4 endpoints) y con
+Probado con el jar del backend (4 de 4 endpoints), con
 [Spring PetClinic](https://github.com/spring-projects/spring-petclinic)
-(17 de 17 mappings).
+(17 de 17 mappings) y con nueve aplicaciones de prueba, comparando con la lista
+de rutas que da el propio framework:
+
+| Aplicación de prueba | Endpoints reales | Antes | Ahora |
+|---|---|---|---|
+| MVC clásico (vistas, formularios, `@InitBinder`, context-path, `${...}`, regex, meta-anotación) | 19 | 19 | 19 |
+| Interfaces tipo OpenAPI y controlador base genérico | 10 | 10 | 10 |
+| WebFlux, anotado y funcional | 12 | 2 | 12 |
+| Web MVC funcional (con `nest(accept(...))`, rutas de otro método y `or`) | 13 | 0 | 13 |
+| Spring Data REST (6 repositorios, uno oculto, búsquedas) | 38 | 0 | 38 |
+| Controlador en otro módulo del proyecto | 3 | 1 | 3 |
+| Jersey 3.1 (Jakarta REST, con parámetros array) | 17 | 0 | 17 |
+| Quarkus 3.15 (Quarkus REST, uber-jar) | 7 | 0 | 7 |
+| Micronaut 4.6 (con un parámetro array) | 10 | 0 | 10 |
+| **Total** | **129** | **32** | **129** |
+
+Las aplicaciones y el script que repite la comparación están en
+[scanner-samples/](scanner-samples/README.md).
+
+Lo que no lee: rutas montadas en tiempo de ejecución (concatenaciones o
+variables), rutas funcionales que otro método monta a más de tres niveles de
+profundidad, el segmento opcional `{/id}` de Micronaut (sale como obligatorio),
+los `${...}` en `@Controller` de Micronaut, los recursos de asociación de Spring Data REST
+(`/people/{id}/address`), los `@RequestBean` de Micronaut, los parámetros de
+matriz de Jakarta REST, el prefijo de un `web.xml` o de la configuración externa
+de Dropwizard, controladores Kotlin (no probados) y otros frameworks (Vert.x,
+Spark, Play) o lenguajes.
 
 Opciones útiles: `--package com.miempresa` para limitar el escaneo a un
 paquete, `--no-context-path`, `--no-javalin` e `--include-lib "modulo-*.jar"`
-para escanear también un jar anidado del propio proyecto.
+para elegir a mano los jars anidados que se escanean (sin ella se eligen solos,
+por paquete).
 
 ### analyze: logs de uso
 

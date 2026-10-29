@@ -17,7 +17,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-javalin", action="store_true", help="no buscar rutas Javalin")
     parser.add_argument("--no-context-path", action="store_true", help="no anteponer server.servlet.context-path")
     parser.add_argument(
-        "--include-lib", action="append", default=None, help="escanear también los jars anidados que casen (glob, repetible)"
+        "--include-lib", action="append", default=None, help="jars anidados que se escanean (glob, repetible); sin la opción, los del paquete de la aplicación"
     )
 
 

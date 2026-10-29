@@ -1,0 +1,17 @@
+DUMP annotated {GET [/api/v1/vets]}
+DUMP annotated {GET [/owners/{ownerId}/edit]}
+DUMP annotated {GET [/meta/ping]}
+DUMP annotated {PATCH [/api/v1/vets/{id}]}
+DUMP annotated {POST [/owners/new]}
+DUMP annotated {GET [/owners]}
+DUMP annotated {GET [/api/v1/vets/{id}]}
+DUMP annotated {POST [/owners/{ownerId}/pets/{petId:\d+}/visits/new], consumes [application/json]}
+DUMP annotated { [/owners/{ownerId}/pets/{petId:\d+}/any]}
+DUMP annotated {DELETE [/api/v1/vets/{id}]}
+DUMP annotated {POST [/owners/{ownerId}/edit]}
+DUMP annotated {GET [/owners/find]}
+DUMP annotated {GET [/owners/{ownerId}/pets/{petId:\d+}/report], params [format=pdf]}
+DUMP annotated {[GET, HEAD] [/owners/{ownerId}/pets/{petId:\d+}/visits]}
+DUMP annotated {GET [/welcome || /]}
+DUMP annotated {PUT [/api/v1/vets/{id}]}
+DUMP annotated {GET [/owners/new]}

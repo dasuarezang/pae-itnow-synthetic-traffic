@@ -29,6 +29,15 @@ LAYOUT_PLAIN = "plain"
 _CLASSES_PREFIX = {LAYOUT_SPRING_BOOT: "BOOT-INF/classes/", LAYOUT_WAR: "WEB-INF/classes/", LAYOUT_PLAIN: ""}
 _LIB_PREFIX = {LAYOUT_SPRING_BOOT: "BOOT-INF/lib/", LAYOUT_WAR: "WEB-INF/lib/"}
 _SKIPPED_CLASSES = ("module-info", "package-info")
+# Main-Class de los lanzadores de frameworks: su paquete no es el de la aplicación
+LAUNCHERS = ("io.quarkus.", "io.helidon.", "org.springframework.boot.loader.", "io.micronaut.")
+# Anotaciones que delatan una clase con endpoints (búsqueda rápida en los bytes, sin parsear)
+_WEB_MARKERS = (b"Ljakarta/ws/rs/Path;", b"Ljavax/ws/rs/Path;", b"Lio/micronaut/http/annotation/Controller;",
+                b"Lorg/springframework/web/bind/annotation/", b"Lorg/springframework/stereotype/Controller;")
+# Paquetes de librerías y frameworks: en un uber-jar sus clases con esas anotaciones no son de la aplicación
+_LIBRARY_PACKAGES = ("io/quarkus/", "org/jboss/", "io/smallrye/", "io/vertx/", "io/netty/", "org/glassfish/",
+                     "io/micronaut/", "org/springframework/", "org/eclipse/", "io/swagger/", "org/apache/",
+                     "com/fasterxml/", "io/helidon/", "org/hibernate/", "jakarta/", "javax/", "org/openapitools/")
 
 
 @dataclass(frozen=True)
@@ -153,9 +162,23 @@ class JarArchive:
         if self.layout != LAYOUT_PLAIN:
             return None
         for cls in (self.start_class, self.main_class):
+            if cls and cls.startswith(LAUNCHERS):
+                return self._packages_with_endpoints() or None
             if cls:
                 return [root_package(cls)]
         return None
+
+    def _packages_with_endpoints(self) -> list[str]:
+        """Uber-jar de Quarkus y similares: la clase principal es del framework. Los paquetes de la aplicación son los
+        de las clases (fuera de las librerías conocidas) que llevan anotaciones de endpoints."""
+        found: set[str] = set()
+        for name, entry in self._classes.items():
+            if name.startswith(_LIBRARY_PACKAGES):
+                continue
+            data = self._zip.read(entry)
+            if any(m in data for m in _WEB_MARKERS):
+                found.add(root_package(name.replace("/", ".")))
+        return sorted(p for p in found if p)
 
     def app_classes(
         self, packages: Sequence[str] | None = None, include_lib: Sequence[str] | None = None
@@ -178,7 +201,16 @@ class JarArchive:
             for name, entry in sorted(self._classes.items())
             if selected(name)
         ]
-        for jar in self._matching_libs(include_lib or ()):
+        libs = self._matching_libs(include_lib) if include_lib else []
+        if include_lib is None and self.layout != LAYOUT_PLAIN:
+            libs = self._module_libs(prefixes or self._start_prefixes())
+            if libs:
+                warnings.append("se escanean también los módulos de la aplicación dentro de "
+                                f"{self.lib_prefix} (mismo paquete que la clase principal): "
+                                + ", ".join(j.rsplit("/", 1)[-1] for j in libs))
+            if not prefixes:
+                prefixes = self._start_prefixes()   # de los módulos solo interesa el paquete de la aplicación
+        for jar in libs:
             try:
                 nested = self._nested(jar)
             except zipfile.BadZipFile:
@@ -194,6 +226,37 @@ class JarArchive:
             warnings.append(f"--include-lib no coincide con ningún jar anidado: {', '.join(sorted(include_lib))}")
         result.sort(key=lambda c: c.internal_name)
         return result, warnings
+
+    def has_library(self, name: str) -> bool:
+        """Hay un jar anidado ``<name>-<versión>.jar`` (``spring-webflux`` casa con ``spring-webflux-6.2.1.jar``)."""
+        return any(j.rsplit("/", 1)[-1].startswith(name + "-") and j.rsplit("/", 1)[-1][len(name) + 1:][:1].isdigit()
+                   for j in self.nested_jars)
+
+    def _start_prefixes(self) -> tuple[str, ...]:
+        """Paquete de Start-Class: el que Spring Boot escanea en busca de componentes (``@SpringBootApplication``)."""
+        if not self.start_class or "." not in self.start_class:
+            return ()
+        return package_prefixes([self.start_class.rsplit(".", 1)[0]])
+
+    def _module_libs(self, prefixes: Sequence[str]) -> list[str]:
+        """Jars anidados que son módulos de la propia aplicación: tienen clases en su paquete.
+
+        En un proyecto de varios módulos los controladores suelen vivir en otro jar (``app-web.jar``) que Spring
+        Boot empaqueta en ``BOOT-INF/lib/``; Spring los encuentra porque comparten paquete con la clase principal.
+        """
+        if not prefixes:
+            return []
+        out = []
+        for jar in self.nested_jars:
+            try:
+                names = self._nested(jar).namelist()
+            except zipfile.BadZipFile:
+                continue
+            if any(n.endswith(".class") and in_packages(n[:-6], prefixes) for n in names):
+                out.append(jar)
+            else:
+                self._nested_zips.pop(jar).close()
+        return out
 
     def _matching_libs(self, patterns: Sequence[str]) -> list[str]:
         out = []

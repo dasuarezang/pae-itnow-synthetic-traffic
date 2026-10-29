@@ -57,7 +57,7 @@ profile.json + endpoints.json (+ requests.csv) --jmeter--> plan.jmx
   "method": "POST",
   "path": "/api/ingreso",
   "path_regex": "^/api/ingreso$",
-  "framework": "spring | javalin",
+  "framework": "spring | javalin | jaxrs | micronaut",
   "source": {"class": "com.example.BankController", "method": "ingreso", "descriptor": "(Lcom/example/dto/MovimientoRequest;)Lorg/springframework/http/ResponseEntity;"},
   "consumes": ["application/json"],
   "produces": [],

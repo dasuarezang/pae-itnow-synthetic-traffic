@@ -1,0 +1,4 @@
+package javax.ws.rs;
+import java.lang.annotation.*;
+/** Stub de pruebas con los atributos de la anotación real. */
+@Target(ElementType.METHOD) @Retention(RetentionPolicy.RUNTIME) @HttpMethod("GET") public @interface GET { }

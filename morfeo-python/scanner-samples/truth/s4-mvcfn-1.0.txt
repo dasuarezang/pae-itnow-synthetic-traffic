@@ -1,0 +1,12 @@
+DUMP functional [/person] [Accept: application/json] (GET && /{id})
+DUMP functional [/person] [Accept: application/json] GET
+DUMP functional [/person] POST
+DUMP functional ((GET && /three) && Accept: application/json)
+DUMP functional [/v1] (GET && /items)
+DUMP functional ((GET && /a) || (GET && /b))
+DUMP functional (GET && /accounts)
+DUMP functional (GET && /accounts/{id})
+DUMP functional (POST && /accounts)
+DUMP functional [/accounts/{id}/movements] (GET && )
+DUMP functional [/accounts/{id}/movements] (PUT && /{mid})
+DUMP functional [/v2] [/cards] (GET && /{card})
