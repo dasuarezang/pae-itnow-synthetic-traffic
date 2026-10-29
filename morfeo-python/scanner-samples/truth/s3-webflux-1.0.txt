@@ -1,0 +1,12 @@
+DUMP annotated {GET /reactive/items}
+DUMP annotated {GET /reactive/items/{id}}
+DUMP functional (GET && /fn/hello)
+DUMP functional ((POST && /fn/hello) && Accept: application/json)
+DUMP functional [/legacy] (GET && /a)
+DUMP functional [/legacy] (POST && /b)
+DUMP functional [/fn/orders] (GET && /{id})
+DUMP functional [/fn/orders] (GET && )
+DUMP functional [/fn/orders] (POST && )
+DUMP functional [/fn/orders] (DELETE && /{id})
+DUMP functional [/fn/orders] (PUT && /{id})
+DUMP functional (GET && /fn/status)
