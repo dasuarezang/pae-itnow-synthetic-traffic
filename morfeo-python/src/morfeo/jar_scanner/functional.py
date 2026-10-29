@@ -7,25 +7,32 @@ Estas rutas no llevan anotaciones: se declaran con llamadas dentro de un ``@Bean
     route().nest(path("/accounts/{id}"), b -> b.GET("/movements", …)).build()
     nest(path("/api"), route(GET("/x"), h::x))
 
-El detector recorre el bytecode igual que el de Javalin, sin simular la pila:
+El detector recorre el bytecode igual que el de Javalin, sin simular la pila de la JVM, pero sí una pila de
+predicados:
 
-- ``RequestPredicates.GET("/x")`` (y POST, PUT…) deja pendiente un método y una ruta; ``RouterFunctions.route`` o
-  ``andRoute`` la convierten en endpoint.
+- Cada ``RequestPredicate`` que se construye se apila con sus alternativas (método y ruta): ``GET("/x")`` da
+  ``GET /x``; ``path("/x")``, solo una ruta; ``method(HttpMethod.GET)``, solo un método; ``accept(JSON)`` o ``all()``,
+  ninguno de los dos. ``and`` combina los dos de arriba (``method(GET).and(path("/x"))`` es ``GET /x``) y ``or`` da
+  una alternativa por cada lado (``GET("/a").or(GET("/b"))``).
+- ``RouterFunctions.route``, ``andRoute`` y ``Builder.route`` sacan un predicado y lo convierten en endpoint; uno
+  sin método concreto (``route(path("/x"), h)``, ``all()``) se omite con un aviso.
+- ``RouterFunctions.nest`` y ``andNest`` sacan un predicado y añaden su ruta a las rutas declaradas desde que se
+  construyó, también a las que devuelve otro método de la aplicación (``nest(path("/v1"), common())``). Un
+  predicado sin ruta (``nest(accept(JSON), …)``) no añade prefijo y deja el de fuera para su ``nest``.
 - ``Builder.GET("/x", handler)`` es un endpoint directo; ``Builder.path("/x", b -> …)`` y
   ``Builder.nest(path("/x"), b -> …)`` se siguen dentro del lambda con el prefijo. ``Builder.nest`` con otro
   predicado (``accept(JSON)``) se sigue sin prefijo.
-- ``RouterFunctions.nest(path("/x"), …)`` y ``andNest`` añaden el prefijo a las rutas declaradas desde ese
-  ``path``, también a las que devuelve otro método de la aplicación (``nest(path("/v1"), common())``).
 - Cada llamada consume los textos de sus argumentos ``String`` (``param("k", "v")`` se lleva los dos, ``println``
-  el suyo), y una llamada o un campo que da un ``String`` deja un texto desconocido: un texto anterior nunca pasa
-  por ruta.
-- Un predicado con ``or`` (``GET("/a").or(GET("/b"))``) da una ruta por cada lado.
+  el suyo; un método de ``String`` también su receptor), y una llamada, un campo o un cast que da un ``String``
+  deja un texto desconocido: un texto anterior nunca pasa por ruta.
 - Se siguen las variables locales con un texto (``String p = "/a"; GET(p)``) y los textos con que se llama a un
   método que devuelve rutas (``crud("/users")``).
 - Un ``@Bean`` montado por otro también se recorre suelto (Spring registra los dos); un prefijo desconocido
   (``path(variable)``) no se inventa: sus rutas se omiten con un aviso.
-- Contra jars corruptos u hostiles: una jerarquía cíclica se corta, cada método montado se calcula una vez, como
-  mucho se incluyen ``_MAX_ROUTES`` rutas, y un método ilegible solo pierde sus propias rutas.
+- Contra jars corruptos u hostiles: una jerarquía cíclica se corta, cada método montado se calcula una vez (salvo
+  que su resultado saliera recortado: entonces se vuelve a calcular donde se monte), como mucho se incluyen
+  ``_MAX_ROUTES`` rutas por método y ``_MAX_TOTAL`` en todo el jar, y un método ilegible solo pierde sus propias
+  rutas.
 - Del handler (lambda o method reference, hasta tres niveles de llamadas) se leen ``pathVariable("x")``,
   ``param("x")``/``queryParam("x")`` y ``body(X.class)``/``bodyToMono(X.class)``.
 
@@ -76,6 +83,8 @@ _MAX_DEPTH = 3
 _MAX_MOUNTS = 16   # métodos montados uno dentro de otro: más que eso no es código real, y corta los ciclos largos
 NOTE = "ruta funcional (RouterFunction)"
 _RETURNS_ROUTES = tuple(f")L{pkg}RouterFunction;" for pkg in PACKAGES)
+_RETURNS_PREDICATE = tuple(f")L{pkg}RequestPredicate;" for pkg in PACKAGES)
+_CHECKCAST = OPCODES["checkcast"]
 _STRING = "Ljava/lang/String;"
 _FIELDS = (OPCODES["getfield"], OPCODES["getstatic"])
 # astore/aload con el hueco en el operando (None) o en el propio código de operación (astore_0…)
@@ -84,6 +93,10 @@ _ALOAD = {OPCODES["aload"]: None} | {OPCODES[f"aload_{i}"]: i for i in range(4)}
 _TEXT_TYPES = {"java.lang.String", "java.lang.Object", "java.lang.CharSequence"}
 _BEAN = "org.springframework.context.annotation.Bean"
 _MAX_ROUTES = 10_000   # rutas funcionales de un método: uno que monta lo mismo una y otra vez no lo agota todo
+_MAX_TOTAL = 50_000    # y de todo el jar: cientos de métodos así tampoco
+_PREDICATES = {pkg.replace("/", ".") + "RequestPredicate" for pkg in PACKAGES}
+_HTTP_METHOD = "org/springframework/http/HttpMethod"
+_STRING_CLASS = "java/lang/String"
 
 _PARAM_CALLS = {"pathVariable": "path", "param": "query", "queryParam": "query", "queryParams": "query"}
 _BODY_CALLS = {"body", "bodyToMono", "bodyToFlux"}
@@ -103,12 +116,23 @@ class _Route:
 
 
 @dataclass
+class _Pred:
+    """Un ``RequestPredicate``: sus alternativas (método o None si no fija uno; ruta, "" si no fija una o None si es
+    desconocida) y cuántas rutas había declaradas cuando se empezó a construir."""
+    alts: list[tuple[str | None, str | None]]
+    since: int
+
+    def prefixes(self) -> list[str | None]:
+        return list(dict.fromkeys(path for _, path in self.alts))
+
+
+@dataclass
 class _State:
     texts: list[str | None] = field(default_factory=list)   # textos cargados desde la última ruta (None: desconocido)
     locals: dict[int, str | None] = field(default_factory=dict)   # variables locales con un texto: String p = "/a"
     fresh: bool = False   # la instrucción anterior dejó un texto encima de la pila
-    pending: list[tuple[str, str | None]] = field(default_factory=list)   # RequestPredicates.GET("/x")…
-    paths: list[tuple[str | None, int]] = field(default_factory=list)     # RequestPredicates.path("/x"), posición
+    preds: list[_Pred] = field(default_factory=list)   # predicados construidos y aún sin usar
+    http_method: str | None = None   # el último HttpMethod.GET cargado, para method(…)
     target: _Target | None = None
 
     def take_texts(self, count: int) -> list[str | None]:
@@ -117,8 +141,14 @@ class _State:
         taken = [self.texts.pop() if self.texts else None for _ in range(count)]
         return taken[::-1]
 
+    def take_preds(self, count: int, routes: int) -> list[_Pred]:
+        """Los ``count`` últimos predicados, en orden. Uno que falta (viene de una variable o de otro método) no fija
+        ni método ni ruta."""
+        taken = [self.preds.pop() if self.preds else _Pred([(None, "")], routes) for _ in range(count)]
+        return taken[::-1]
+
     def reset(self) -> None:
-        self.texts, self.pending, self.target = [], [], None
+        self.texts, self.target, self.http_method = [], None, None
 
 
 def _api(owner: str) -> str | None:
@@ -137,8 +167,11 @@ class FunctionalScanner:
         self.schemas = schemas
         self.warnings = warnings
         self._mounted_routes: dict[tuple[tuple[str, str, str], tuple[str | None, ...]], list[Endpoint]] = {}
-        self._routes = 0
+        self._routes = 0      # rutas del método que se está recorriendo
+        self._total = 0       # rutas de los métodos ya recorridos
         self._full = False
+        self._total_full = False
+        self._cuts = 0       # veces que algo se ha dejado de seguir: un montaje recortado no se guarda
 
     def endpoints(self) -> list[Endpoint]:
         if not any(_api(name) for cls in self.classes for name in cls.constant_pool.class_names()):
@@ -149,6 +182,9 @@ class FunctionalScanner:
             for m in cls.methods:
                 if (cls.this_class, m.name, m.descriptor) in skip:
                     continue
+                if self._total >= _MAX_TOTAL:
+                    self._warn_total()
+                    return out
                 found: list[Endpoint] = []
                 self._routes, self._full = 0, False   # el tope de rutas es de cada método: uno hostil no deja sin
                 try:                                  # rutas a los demás
@@ -157,6 +193,7 @@ class FunctionalScanner:
                     self.warnings.append(f"{cls.name}.{m.name}: bytecode ilegible ({exc}); sus rutas no se incluyen")
                     continue
                 out.extend(found)
+                self._total += len(found)
         return out
 
     # -- bytecode ---------------------------------------------------------------
@@ -305,8 +342,15 @@ class FunctionalScanner:
                     st.texts.append(value)
                     fresh = True
             elif op in _FIELDS:
-                if cp.member_ref(ins.operands[0]).descriptor == _STRING:
+                ref = cp.member_ref(ins.operands[0])
+                if ref.descriptor == _STRING:
                     st.texts.append(None)   # un campo: su valor se conoce en tiempo de ejecución
+                    fresh = True
+                elif ref.owner == _HTTP_METHOD:
+                    st.http_method = ref.name   # method(HttpMethod.GET)
+            elif op == _CHECKCAST:
+                if cp.class_name(ins.operands[0]) == _STRING_CLASS:
+                    st.texts.append(None)   # (String) map.get("k"): un texto desconocido
                     fresh = True
             elif op in _ASTORE:
                 slot = _ASTORE[op] if _ASTORE[op] is not None else ins.operands[0]
@@ -340,6 +384,8 @@ class FunctionalScanner:
                     strings = tuple(st.take_texts(kinds.count(True)))
                     if last_object:
                         st.take_texts(1)
+                    if ref.owner == _STRING_CLASS and op != INVOKESTATIC:
+                        st.take_texts(1)   # "abc".equals(x): el receptor también es un texto
                     if desc.endswith(_RETURNS_ROUTES):
                         self._mount(cls, m, _Target(ref.owner, name, desc), routes, depth, mounting + (here,), strings)
                     elif desc.endswith(")" + _STRING):
@@ -348,45 +394,75 @@ class FunctionalScanner:
                     st.fresh = fresh
                     continue
                 args = st.take_texts(_string_args(desc))
-                if api == "RequestPredicates":
-                    if name in HTTP_METHODS and args:
-                        st.pending.append((name, args[0]))
-                    elif name == "path" and args:
-                        st.paths.append((args[0], len(routes)))
-                elif api in ("RouterFunctions", "RouterFunction") and name in ("route", "andRoute") and st.pending:
-                    emit(*st.pending)   # GET("/a").or(GET("/b")): una ruta por cada lado
-                elif api in ("RouterFunctions", "RouterFunction") and name in ("nest", "andNest") and st.paths:
-                    text, since = st.paths.pop()
-                    if text is None:   # nest(path(variable), …): sin el prefijo, las rutas serían otras
-                        self.warnings.append(f"{where()}: prefijo de nest construido en tiempo de ejecución; "
-                                             f"no se incluyen {len(routes) - since} rutas")
-                        del routes[since:]
-                    for r in routes[since:]:
-                        r.path = join_paths(text, r.path)
+                # el receptor de and/or también es un predicado
+                preds = st.take_preds(_predicate_args(desc) + (api == "RequestPredicate" and op != INVOKESTATIC),
+                                      len(routes))
+                if desc.endswith(_RETURNS_PREDICATE):
+                    st.preds.append(self._predicate(api, name, args, preds, st, len(routes)))
+                elif api in ("RouterFunctions", "RouterFunction", "RouterFunctions$Builder") and \
+                        name in ("route", "andRoute") and preds:
+                    for method, path in preds[0].alts:   # GET("/a").or(GET("/b")): una ruta por cada lado
+                        if method is None:
+                            self.warnings.append(f"{where()}: ruta funcional {path or '/'} sin un método HTTP "
+                                                 "concreto (path(…), all()…); no se incluye")
+                    emit(*[(method, path) for method, path in preds[0].alts if method is not None])
+                elif api in ("RouterFunctions", "RouterFunction") and name in ("nest", "andNest") and preds:
+                    self._prefix(preds[0], routes, where())
                 elif api == "RouterFunctions$Builder" and name in HTTP_METHODS:
                     if args:
-                        # GET("/x", h) o GET("/x", accept(…), h): el predicado ya se llevó sus textos
+                        # GET("/x", h) o GET("/x", accept(…), h): el predicado no cambia la ruta
                         emit((name, args[0]))
-                    elif st.pending:
-                        emit(*[(name, path) for _, path in st.pending])   # GET(GET("/a").or(GET("/b")), h)
-                    elif st.paths:
-                        emit((name, st.paths.pop()[0]))
+                    elif preds:
+                        emit(*[(name, path) for _, path in preds[0].alts])   # GET(GET("/a").or(GET("/b")), h)
                     else:
                         emit((name, ""))
                 elif api == "RouterFunctions$Builder" and name in ("path", "nest"):
                     if name == "path":
-                        text = args[0] if args else None
+                        texts = [args[0] if args else None]
                     else:   # nest(path("/x"), …) añade un prefijo; nest(accept(JSON), …), ninguno
-                        text = st.paths.pop()[0] if st.paths else ""
-                    self._group(cls, m, st.target, text, routes, depth)
+                        texts = preds[0].prefixes() if preds else [""]
+                    for text in texts:
+                        self._group(cls, m, st.target, text, routes, depth, mounting + (here,))
                     st.reset()
             st.fresh = fresh
         for r in routes:
             r.endpoint.path = join_paths(prefix, r.path) if (prefix or r.path) else "/"
             out.append(r.endpoint)
 
+    def _predicate(self, api: str, name: str, args: list[str | None], preds: list[_Pred], st: _State,
+                   routes: int) -> _Pred:
+        """El predicado que construye una llamada, con los que se lleva como argumentos (y como receptor)."""
+        since = min((p.since for p in preds), default=routes)
+        if api == "RequestPredicate" and name in ("and", "or") and len(preds) == 2:
+            a, b = preds
+            if name == "or":
+                return _Pred(a.alts + b.alts, since)
+            return _Pred([(ma or mb, _and_paths(pa, pb)) for ma, pa in a.alts for mb, pb in b.alts], since)
+        if api == "RequestPredicates" and name in HTTP_METHODS:
+            return _Pred([(name, args[0] if args else None)], since)
+        if api == "RequestPredicates" and name == "path":
+            return _Pred([(None, args[0] if args else None)], since)
+        if api == "RequestPredicates" and name == "method":
+            method, st.http_method = st.http_method, None
+            return _Pred([(method, "")], since)
+        return _Pred([(None, "")], since)   # accept(JSON), param("k", "v"), all(), negate()…
+
+    def _prefix(self, pred: _Pred, routes: list[_Route], where: str) -> None:
+        """``nest(predicado, …)``: la ruta del predicado delante de las rutas declaradas desde que se construyó; con
+        ``path("/a").or(path("/b"))``, las rutas salen una vez por cada lado."""
+        inner = routes[pred.since:]
+        prefixes = pred.prefixes()
+        if None in prefixes:   # nest(path(variable), …): sin el prefijo, las rutas serían otras
+            self.warnings.append(f"{where}: prefijo de nest construido en tiempo de ejecución; "
+                                 f"no se incluyen {len(inner)} rutas")
+            prefixes.remove(None)
+        del routes[pred.since:]
+        for i, text in enumerate(prefixes):
+            routes.extend(_Route(r.endpoint if i == 0 else _copy(r.endpoint), _and_paths(text, r.path))
+                          for r in inner)
+
     def _group(self, cls: ClassFile, m: MemberInfo, group: _Target | None, text: str | None, routes: list[_Route],
-               depth: int) -> None:
+               depth: int, mounting: tuple[tuple[str, str, str], ...]) -> None:
         """``Builder.path("/x", b -> …)`` y ``Builder.nest(…, b -> …)``: las rutas del lambda, con el prefijo."""
         if group is None:
             return
@@ -397,47 +473,80 @@ class FunctionalScanner:
         if depth >= _MAX_DEPTH:
             self.warnings.append(f"{cls.name}.{m.name}: grupos de rutas anidados a más de {_MAX_DEPTH} niveles; "
                                  "no se siguen")
+            self._cuts += 1
             return
         group_cls = self.by_name.get(group.owner)
         group_m = group_cls.find_method(group.name, group.descriptor) if group_cls else None
         if group_cls is not None and group_m is not None:
             nested: list[Endpoint] = []
-            self._scan(group_cls, group_m, "", nested, depth + 1)
+            self._scan(group_cls, group_m, "", nested, depth + 1, mounting)
             routes.extend(_Route(e, join_paths(text, e.path)) for e in nested)
 
+    def _warn_total(self) -> None:
+        if not self._total_full:
+            self._total_full = True
+            self.warnings.append(f"el jar declara más de {_MAX_TOTAL} rutas funcionales: el resto no se incluye")
+
+    def _has_room(self) -> bool:
+        return self._routes < _MAX_ROUTES and self._total + self._routes < _MAX_TOTAL
+
     def _room(self) -> bool:
-        """Cabe otra ruta: un jar que monta lo mismo una y otra vez se corta en ``_MAX_ROUTES`` con un aviso."""
-        if self._routes < _MAX_ROUTES:
+        """Cabe otra ruta: un jar que monta lo mismo una y otra vez se corta en ``_MAX_ROUTES`` rutas por método y
+        ``_MAX_TOTAL`` en todo el jar, con un aviso."""
+        if self._has_room():
             self._routes += 1
             return True
+        self._cuts += 1
         if not self._full:
             self._full = True
-            self.warnings.append(f"un método declara más de {_MAX_ROUTES} rutas funcionales: el resto no se incluye")
+            if self._total + self._routes >= _MAX_TOTAL:
+                self._warn_total()
+            else:
+                self.warnings.append(f"un método declara más de {_MAX_ROUTES} rutas funcionales: el resto no se "
+                                     "incluye")
         return False
 
     def _mount(self, cls: ClassFile, m: MemberInfo, target: _Target, routes: list[_Route], depth: int,
                mounting: tuple[tuple[str, str, str], ...], given: tuple[str | None, ...]) -> None:
         """Las rutas que devuelve otro método de la aplicación, en su sitio: un ``nest`` posterior les añade el
         prefijo. Una cadena de métodos se sigue entera; un método que ya se está montando (recursión) no se vuelve
-        a montar, y lo que da cada método con cada argumento se calcula una sola vez."""
+        a montar, y lo que da cada método con cada argumento se calcula una sola vez, salvo que algo se cortara al
+        calcularlo (un ciclo, el tope de rutas o de anidamiento): ese resultado depende de desde dónde se montó.
+
+        El método montado empieza su propio anidamiento de grupos (``depth`` no pasa): sus rutas son las mismas se
+        monte desde donde se monte. Las rutas que declara al calcularse solo cuentan para el tope mientras tanto;
+        después cuentan sus copias, que son las que se quedan."""
         resolved = self._resolve(target)
         if resolved is None:
             return
         owner, method = resolved
         key = (owner.this_class, method.name, method.descriptor)
         if key in mounting:
+            self._cuts += 1
+            return
+        if not self._has_room():
+            self._room()   # avisa y cuenta el corte
             return
         if len(mounting) > _MAX_MOUNTS:
             self.warnings.append(f"{cls.name}.{m.name}: rutas montadas a más de {_MAX_MOUNTS} niveles; no se siguen")
+            self._cuts += 1
             return
         cached = self._mounted_routes.get((key, given))
         if cached is None:
-            cached = []
-            self._scan(owner, method, "", cached, depth, mounting, given)
-            self._mounted_routes[(key, given)] = cached
+            cached, cuts, held = [], self._cuts, self._routes
+            try:
+                self._scan(owner, method, "", cached, 0, mounting, given)
+            except ClassFormatError as exc:   # un helper ilegible pierde sus rutas, no las de quien lo monta
+                self.warnings.append(f"{owner.name}.{method.name}: bytecode ilegible ({exc}); sus rutas no se "
+                                     "incluyen")
+                cached = []
+            self._routes = held
+            if self._cuts == cuts:
+                self._mounted_routes[(key, given)] = cached
         for e in cached:
-            if self._room():
-                routes.append(_Route(copy.deepcopy(e), e.path))
+            if not self._room():
+                break
+            routes.append(_Route(_copy(e), e.path))
 
     # -- handlers ---------------------------------------------------------------
 
@@ -505,6 +614,29 @@ def _string_args(descriptor: str) -> int:
     except SignatureError:
         return 0
     return sum(1 for p in params if p.kind == "class" and p.name == "java.lang.String")
+
+
+def _predicate_args(descriptor: str) -> int:
+    """Cuántos argumentos ``RequestPredicate`` recibe una llamada."""
+    try:
+        params, _ = parse_method_descriptor(descriptor)
+    except SignatureError:
+        return 0
+    return sum(1 for p in params if p.kind == "class" and p.name in _PREDICATES)
+
+
+def _and_paths(a: str | None, b: str | None) -> str | None:
+    """Las rutas de dos predicados juntos: desconocida si lo es una; "" si ninguno fija ruta."""
+    if a is None or b is None:
+        return None
+    return join_paths(a, b) if (a or b) else ""
+
+
+def _copy(e: Endpoint) -> Endpoint:
+    """Una copia del endpoint con sus propias listas: los parámetros y el cuerpo no se modifican después."""
+    c = copy.copy(e)
+    c.consumes, c.produces, c.params, c.notes = list(e.consumes), list(e.produces), list(e.params), list(e.notes)
+    return c
 
 
 def _text_parameters(descriptor: str) -> list[bool]:

@@ -417,7 +417,10 @@ class _Reader:
             tag = self.u1()
             if tag == CONSTANT_Utf8:
                 length = self.u2()
-                entries[i] = (tag, decode_modified_utf8(data[self.pos : self.pos + length]))
+                try:
+                    entries[i] = (tag, decode_modified_utf8(data[self.pos : self.pos + length]))
+                except UnicodeDecodeError as exc:   # bytes que no son UTF-8 modificado: un .class corrupto
+                    raise ClassFormatError(f"texto ilegible en el constant pool: {exc}") from exc
                 self.pos += length
             elif tag == CONSTANT_Integer:
                 entries[i] = (tag, _I4.unpack_from(data, self.pos)[0])
