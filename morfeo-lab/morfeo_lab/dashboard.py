@@ -12,7 +12,9 @@ Conventions:
   * only the load stage of a plan is drawn: the requests of its setUp (for example creating a pool of users) have
     their own stage label and never mix with the measured load;
   * scenario periods and alerts are drawn on the timeline at the top. Region annotations are not used for them:
-    Grafana splits them into separate marks on wide time ranges.
+    Grafana splits them into separate marks on wide time ranges;
+  * two marks on every chart: the first server error of a scenario (its endpoint and code) and the moment it was
+    asked to stop (who and why). The 'Stop the test' panel opens the stop page `morfeo-lab run` serves.
 """
 from __future__ import annotations
 
@@ -211,7 +213,35 @@ def timeline(w=24):
 
 
 # ------------------------------------------------------------------ the dashboard
-def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: float, generator_memory: int) -> dict:
+def stop_panel(stop_url: str, w=4):
+    """A link to the stop page of the running test (served by `morfeo-lab run` on this machine)."""
+    content = (f'<div style="text-align:center"><a href="{stop_url}" target="_blank" rel="noopener" '
+               'style="display:inline-block;margin-top:6px;padding:10px 18px;border-radius:6px;background:#c62828;'
+               'color:#fff;font-weight:600;font-size:16px;text-decoration:none">Stop the test</a>'
+               '<div style="margin-top:6px;font-size:12px;opacity:.75">or <code>morfeo-lab stop</code></div></div>')
+    return {"_w": w, "type": "text", "title": "", "transparent": True,
+            "options": {"mode": "html", "content": content, "code": {"language": "plaintext", "showLineNumbers": False,
+                                                                       "showMiniMap": False}}}
+
+
+def marks() -> list[dict]:
+    """Annotations from Prometheus: the value of each series is the moment (milliseconds) of the event."""
+    def ann(name, expr, color, title, text):
+        return {"datasource": DS, "enable": True, "hide": False, "iconColor": color, "name": name, "expr": expr,
+                "step": "5s", "titleFormat": title, "textFormat": text, "tagKeys": "scenario",
+                "useValueForTime": True}
+    return [
+        ann("Test stopped", f"max by (run, scenario, by, reason) (morfeo_stop_requested_seconds{{{S}}}) * 1000",
+            C_5XX, "Test stopped ({{by}})", "{{reason}}"),
+        ann("First server error",
+            f"bottomk by (run, scenario) (1, min by (run, scenario, endpoint, code) "
+            f"(morfeo_first_server_error_seconds{{{S}}})) * 1000",
+            C_ASSERT, "First server error", "{{endpoint}} · {{code}}"),
+    ]
+
+
+def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: float, generator_memory: int,
+          stop_url: str = "http://localhost:7071/stop") -> dict:
     APP = f'namespace="{ns_app}",container="app"'
     GEN = f'namespace="{ns_generators}",container="generator"'
     L = Layout()
@@ -222,11 +252,12 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
     L.row("Overview")
     L.line([timeline()], h=6)
     L.line([
-        stat("Users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", w=6, decimals=0, color="blue"),
-        stat("Requests/s now", running(rate_req(window=NOW)), "reqps", w=6, decimals=1, color=C_OK),
-        stat("Mean response time now", running(mean_time(window=NOW)), "s", w=6, color="blue"),
-        stat("Server errors now", running(ratio(f"{E},{FAIL}", window=NOW)), "percentunit", w=6, decimals=2,
+        stat("Users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", w=5, decimals=0, color="blue"),
+        stat("Requests/s now", running(rate_req(window=NOW)), "reqps", w=5, decimals=1, color=C_OK),
+        stat("Mean response time now", running(mean_time(window=NOW)), "s", w=5, color="blue"),
+        stat("Server errors now", running(ratio(f"{E},{FAIL}", window=NOW)), "percentunit", w=5, decimals=2,
              steps=err_steps),
+        stop_panel(stop_url),
     ], h=4)
     L.line([
         stat("Requests in time range", f"sum(increase(morfeo_requests_total{{{E}}}[{RANGE}]))", "short",
@@ -392,14 +423,16 @@ def build(ns_app: str, ns_generators: str, prometheus_url: str, generator_cpu: f
         "liveNow": False,
         "refresh": "5s",
         "schemaVersion": 39,
-        "version": 6,
+        "version": 7,
         "time": {"from": "now-15m", "to": "now"},
         "timepicker": {"refresh_intervals": ["5s", "10s", "30s", "1m", "5m"]},
-        "links": [link("Prometheus", prometheus_url, "external link"),
+        "links": [link("Stop the test", stop_url, "external link"),
+                  link("Prometheus", prometheus_url, "external link"),
                   link("Alerts", f"{prometheus_url}/alerts", "bolt")],
         "annotations": {"list": [
             {"builtIn": 1, "datasource": {"type": "grafana", "uid": "-- Grafana --"}, "enable": True, "hide": True,
              "iconColor": "rgba(0, 211, 255, 1)", "name": "Annotations & Alerts", "type": "dashboard"},
+            *marks(),
         ]},
         "templating": {"list": [
             var("run", "Run", "label_values(morfeo_requests_total, run)"),
@@ -416,7 +449,7 @@ def render_all(lab: dict) -> dict[str, str]:
     gen = lab["generators"]
     ports = lab["cluster"]["ports"]
     dash = build(lab["namespaces"]["app"], lab["namespaces"]["generators"], f"http://localhost:{ports['prometheus']}",
-                 parse_cpu(gen["cpu"]), parse_memory(gen["memory"]))
+                 parse_cpu(gen["cpu"]), parse_memory(gen["memory"]), f"http://localhost:{ports['stop']}/stop")
     return {"load-tests.json": json.dumps(dash, indent=2, ensure_ascii=False) + "\n"}
 
 

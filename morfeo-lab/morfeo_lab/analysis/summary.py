@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from .. import __version__, traffic_log
-from . import capacity, checks, diagnosis, server
+from . import capacity, checks, diagnosis, failure, server
 from .jtl import CLASSES
 from .stats import chart_series, counts, noise_windows, percentile_curve, timeseries, window_stats
 
@@ -101,6 +101,7 @@ def build(df: pd.DataFrame, meta: dict, snapshot: dict, log: pd.DataFrame | None
         "run_id": meta["run_id"], "started_at": meta["started_at"], "wall_clock_s": meta["wall_clock_s"],
         "interrupted": meta["interrupted"], "scenario": scenario, "application": meta["application"], "slo": slo,
         "generators": meta["generators"], "links": meta["links"], "pods": meta["pods"], "baseline": meta.get("baseline"),
+        "stop": meta.get("stop"),
     }
     server_metrics = server.summarize(snapshot)
     if main.empty:
@@ -113,7 +114,8 @@ def build(df: pd.DataFrame, meta: dict, snapshot: dict, log: pd.DataFrame | None
                 "setup": setup, "teardown": teardown, "endpoints": [], "errors": [],
                 "capacity": {"available": False, "reason": "no samples"}, "checks": cks, "diagnosis": [],
                 "server": server_metrics, "traffic_log": None, "profile": profile, "timeline": None, "series": {},
-                "percentile_curve": {"q": [], "ms": []}, "noise_windows": None}, pd.DataFrame()
+                "percentile_curve": {"q": [], "ms": []}, "noise_windows": None,
+                "failure": failure.analyze(main, 0.0, log, meta.get("stop"), meta["labels"])}, pd.DataFrame()
 
     t0 = float(main["ts"].min())
     end = float((main["ts"] + main["elapsed"] / 1000.0).max())
@@ -154,5 +156,6 @@ def build(df: pd.DataFrame, meta: dict, snapshot: dict, log: pd.DataFrame | None
         "series": chart_series(main, t0, duration, meta["timeline"]),
         "percentile_curve": percentile_curve(main),
         "noise_windows": noise_windows(main, t0 + steady_from),
+        "failure": failure.analyze(main, t0, log, meta.get("stop"), meta["labels"]),
     }
     return result, series_table
