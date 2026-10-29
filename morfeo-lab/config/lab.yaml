@@ -32,6 +32,7 @@ cluster:
     prometheus: 9090
     app: 7070          # direct access to the application
     stop: 7071         # stop page of a running test (the stop button in Grafana opens it); served by `run`
+    kill: 7072         # emergency button: kills JMeter at once (the red KILL button in Grafana); in the cluster
 
 namespaces:
   app: morfeo-app

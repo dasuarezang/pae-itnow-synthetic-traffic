@@ -12,6 +12,7 @@ from .config import load_lab, load_target
 from .console import error, hint, kv, ok, step, warn
 from .errors import LabError
 from .paths import rel
+from .killswitch import kill_running
 from .run import finalize_scenario, open_in_browser, parse_properties, run, run_summaries, stop_running
 from .shell import cmd_name
 from .units import slug
@@ -35,6 +36,7 @@ Tests
   validate [plans...]          check plans without a cluster (--json for CI)
   run [plans...]               run plans against the deployed application
   stop                         stop the running test (from any terminal); the results are kept
+  kill                         emergency: kill the load generators at once; the results are lost
 
 Results
   open [run|history|grafana]   open results in the browser
@@ -115,6 +117,10 @@ def cmd_run(lab, args):
 
 def cmd_stop(lab, args):
     return stop_running(lab, args.reason)
+
+
+def cmd_kill(lab, args):
+    return kill_running(lab)
 
 
 def _runs(lab) -> list[Path]:
@@ -264,6 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("stop", help="stop the running test; the results so far are kept")
     sp.add_argument("--reason", help="why, shown in the report and in Grafana")
     sp.set_defaults(fn=cmd_stop)
+    sub.add_parser("kill", help="emergency: kill the load generators at once; the results are lost").set_defaults(fn=cmd_kill)
 
     o = sub.add_parser("open", help="open results in the browser")
     o.add_argument("what", nargs="?", help="empty = last run · <run-id> · history · grafana")

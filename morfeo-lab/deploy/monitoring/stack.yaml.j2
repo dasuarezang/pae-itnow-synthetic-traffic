@@ -31,11 +31,12 @@ data:
       evaluation_interval: {{ mon.scrape_interval }}
     rule_files: [/etc/prometheus/alerts.yml]
     scrape_configs:
-      # The load generators (live JMeter metrics) and the application under test (JVM metrics).
+      # The load generators (live JMeter metrics), the application under test (JVM metrics) and the emergency
+      # button (when it killed a test). Only pods with the prometheus.io/scrape annotation.
       - job_name: morfeo-pods
         kubernetes_sd_configs:
           - role: pod
-            namespaces: { names: [ {{ ns.app }}, {{ ns.generators }} ] }
+            namespaces: { names: [ {{ ns.app }}, {{ ns.generators }}, {{ ns.monitoring }} ] }
         relabel_configs:
           - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
             action: keep

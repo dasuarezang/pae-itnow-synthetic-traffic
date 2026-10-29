@@ -1,0 +1,75 @@
+# The emergency button (deploy/killswitch/killswitch.py): kills the load generators at once.
+# It lives in the monitoring namespace (never among the pods it kills) and may only touch the generators namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: killswitch, namespace: "{{ ns.monitoring }}" }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: morfeo-killswitch, namespace: "{{ ns.generators }}" }
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [morfeo-kill]
+    verbs: [get, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: morfeo-killswitch, namespace: "{{ ns.generators }}" }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: morfeo-killswitch }
+subjects: [ { kind: ServiceAccount, name: killswitch, namespace: "{{ ns.monitoring }}" } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: killswitch, namespace: "{{ ns.monitoring }}" }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: killswitch } }
+  template:
+    metadata:
+      labels: { app: killswitch }
+      annotations:
+        morfeo.io/script-hash: "{{ script_hash }}"
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      serviceAccountName: killswitch
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 2
+{%- if node_selector %}
+      nodeSelector: {{ node_selector | tojson }}
+      # the system pool is the control-plane node on kind, like Prometheus and Grafana
+      tolerations: [ { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule } ]
+{%- endif %}
+      containers:
+        - name: killswitch
+          image: {{ image }}
+          imagePullPolicy: IfNotPresent
+          command: [python3, -u, /killswitch/killswitch.py]
+          env:
+            - { name: MORFEO_GENERATORS_NS, value: "{{ ns.generators }}" }
+            - { name: PORT, value: "8080" }
+          ports: [ { name: http, containerPort: 8080 } ]
+          readinessProbe: { httpGet: { path: /healthz, port: 8080 }, periodSeconds: 5 }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits:   { cpu: 200m, memory: 96Mi }
+          volumeMounts: [ { name: script, mountPath: /killswitch, readOnly: true } ]
+      volumes: [ { name: script, configMap: { name: killswitch-script } } ]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: killswitch, namespace: "{{ ns.monitoring }}" }
+spec:
+  type: NodePort
+  selector: { app: killswitch }
+  ports: [ { port: 8080, targetPort: 8080, nodePort: 30072 } ]
