@@ -1,0 +1,10 @@
+DUMP annotated {GET [/api/pets], produces [application/json]}
+DUMP annotated {POST [/api/pets], consumes [application/json]}
+DUMP annotated {DELETE [/dogs/{id}]}
+DUMP annotated {GET [/api/pets/{petId}]}
+DUMP annotated {GET [/cats/{id}]}
+DUMP annotated {GET [/dogs/{id}]}
+DUMP annotated {GET [/dogs]}
+DUMP annotated {GET [/cats]}
+DUMP annotated {POST [/dogs]}
+DUMP annotated {POST [/cats]}

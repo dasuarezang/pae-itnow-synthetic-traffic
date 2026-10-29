@@ -1,0 +1,5 @@
+server:
+  servlet:
+    context-path: /clinic
+app:
+  api: /api/v1

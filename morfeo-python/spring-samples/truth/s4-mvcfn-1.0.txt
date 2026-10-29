@@ -1,0 +1,6 @@
+DUMP functional (GET && /accounts)
+DUMP functional (GET && /accounts/{id})
+DUMP functional (POST && /accounts)
+DUMP functional [/accounts/{id}/movements] (GET && )
+DUMP functional [/accounts/{id}/movements] (PUT && /{mid})
+DUMP functional [/v2] [/cards] (GET && /{card})
