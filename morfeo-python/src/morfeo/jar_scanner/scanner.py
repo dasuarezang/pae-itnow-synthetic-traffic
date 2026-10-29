@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from morfeo.common import SCHEMA_VERSION, read_json, write_json
 from morfeo.jar_scanner.appconfig import AppConfig, load_app_config
 from morfeo.jar_scanner.classfile import ClassFile, ClassFormatError, parse_class
+from morfeo.jar_scanner.datarest import LIBRARY as DATA_REST_LIBRARY
+from morfeo.jar_scanner.datarest import find_data_rest_endpoints
 from morfeo.jar_scanner.dto import SchemaBuilder
+from morfeo.jar_scanner.functional import find_functional_endpoints
 from morfeo.jar_scanner.jarfile import JarArchive, class_version_range
 from morfeo.jar_scanner.javalin import find_javalin_endpoints
 from morfeo.jar_scanner.model import Endpoint
@@ -18,10 +22,11 @@ from morfeo.jar_scanner.spring import find_spring_endpoints
 STRING_SCHEMA = {"type": "string", "java_type": "java.lang.String"}
 
 
-def _context_path(config: AppConfig, warnings: list[str]) -> str:
-    """``server.servlet.context-path`` más ``spring.mvc.servlet.path``, o vacío."""
+def _context_path(config: AppConfig, warnings: list[str], reactive: bool = False) -> str:
+    """``server.servlet.context-path`` más ``spring.mvc.servlet.path`` (WebFlux: ``spring.webflux.base-path``), o vacío."""
     parts = []
-    for key in ("server.servlet.context-path", "spring.mvc.servlet.path"):
+    keys = ("spring.webflux.base-path",) if reactive else ("server.servlet.context-path", "spring.mvc.servlet.path")
+    for key in keys:
         value = config.get(key)
         if not value:
             continue
@@ -73,10 +78,16 @@ def scan_jar(
         schemas = SchemaBuilder(jar.load_class)
         config = load_app_config(jar.resource_text)
         endpoints = find_spring_endpoints(classes, jar.load_class, schemas, config, warnings)
+        endpoints += find_functional_endpoints(classes, jar.load_class, schemas, warnings)
+        if jar.has_library(DATA_REST_LIBRARY):
+            endpoints += find_data_rest_endpoints(classes, jar.load_class, schemas, config, warnings)
+        if jar.has_library("spring-boot-actuator"):
+            warnings.append("la aplicación incluye Spring Boot Actuator: sus endpoints (/actuator/…) no se incluyen")
         if detect_javalin:
             endpoints += find_javalin_endpoints(classes, jar.load_class, schemas, warnings)
 
-        context_path = _context_path(config, warnings) if apply_context_path else ""
+        reactive = jar.has_library("spring-webflux") and not jar.has_library("spring-webmvc")
+        context_path = _context_path(config, warnings, reactive) if apply_context_path else ""
         for e in endpoints:
             e.path = join_paths(context_path, e.path) if context_path else normalize_path(e.path)
             e.fill_path_params(STRING_SCHEMA)

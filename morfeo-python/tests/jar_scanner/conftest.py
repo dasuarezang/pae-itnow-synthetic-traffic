@@ -62,6 +62,8 @@ class Jars:
     spring_boot_context: Path  # server.servlet.context-path=/bank
     war: Path  # application.yml con context-path y servlet path
     javalin: Path
+    extra: Path  # rutas funcionales, Spring Data REST, un módulo en BOOT-INF/lib y una librería de terceros
+    extra_flux: Path  # lo mismo como aplicación WebFlux (spring-webflux sin spring-webmvc)
 
 
 @pytest.fixture(scope="session")
@@ -80,6 +82,26 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
     cf = _javac(tmp / "classfile", _sources(FIXTURES / "classfile"), "-g")
     javalin_classes = _javac(tmp / "javalin", _sources(FIXTURES / "javalinapp"), "-g", classpath=stubs)
     resources = FIXTURES / "resources"
+    extra_classes = _javac(tmp / "extra", _sources(FIXTURES / "springextra"), "-parameters", "-g", classpath=stubs)
+    module = _zip(tmp / "extra-web-1.0.jar", _tree(_javac(tmp / "extra-web", _sources(FIXTURES / "springextra-module"),
+                                                          "-parameters", "-g", classpath=stubs), ""))
+    thirdparty = _zip(tmp / "acme-admin-2.1.jar", _tree(_javac(tmp / "acme", _sources(FIXTURES / "springextra-thirdparty"),
+                                                               "-g", classpath=stubs), ""))
+    empty = _zip(tmp / "empty.jar", {"META-INF/MANIFEST.MF": _manifest()})
+
+    def extra(name: str, web_library: str) -> Path:
+        entries = _tree(extra_classes, "BOOT-INF/classes/")
+        entries["BOOT-INF/classes/application.properties"] = (resources / "extra" / "application.properties").read_bytes()
+        entries["BOOT-INF/lib/stubs.jar"] = stubs_jar.read_bytes()
+        entries["BOOT-INF/lib/extra-web-1.0.jar"] = module.read_bytes()
+        entries["BOOT-INF/lib/acme-admin-2.1.jar"] = thirdparty.read_bytes()
+        for lib in (web_library, "spring-data-rest-webmvc-4.5.0.jar", "spring-boot-actuator-3.5.16.jar"):
+            entries[f"BOOT-INF/lib/{lib}"] = empty.read_bytes()
+        entries["META-INF/MANIFEST.MF"] = _manifest(
+            Main_Class="org.springframework.boot.loader.launch.JarLauncher",
+            Start_Class="com.example.extra.ExtraApplication",
+        )
+        return _zip(tmp / name, entries)
 
     def boot(name: str, classes: Path, props: Path) -> Path:
         entries = _tree(classes, "BOOT-INF/classes/")
@@ -107,4 +129,6 @@ def jars(tmp_path_factory: pytest.TempPathFactory) -> Jars:
         spring_boot_context=boot("bank-context.jar", variants["full"], resources / "context-path" / "application.properties"),
         war=_zip(tmp / "shop.war", war_entries),
         javalin=_zip(tmp / "shop.jar", javalin_entries),
+        extra=extra("extra.jar", "spring-webmvc-6.2.1.jar"),
+        extra_flux=extra("extra-flux.jar", "spring-webflux-6.2.1.jar"),
     )

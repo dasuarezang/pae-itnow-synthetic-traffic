@@ -208,6 +208,40 @@ def binder_rules(classes: Iterable[ClassFile]) -> BinderRules:
     return rules
 
 
+def ancestors(cls: ClassFile, load: ClassLoader) -> list[tuple[ClassFile, dict[str, JavaType]]]:
+    """Superclases e interfaces cargables, con las variables de tipo ya ligadas."""
+    out: list[tuple[ClassFile, dict[str, JavaType]]] = []
+    seen: set[str] = {cls.this_class}
+
+    def visit(c: ClassFile, bindings: dict[str, JavaType]) -> None:
+        sig = None
+        if c.signature:
+            try:
+                sig = parse_class_signature(c.signature)
+            except SignatureError:
+                sig = None
+        supers: list[tuple[str, JavaType]] = []
+        if c.super_class and c.super_class != "java/lang/Object":
+            st = sig.superclass if sig else JavaType.of_class(_dotted(c.super_class))
+            supers.append((c.super_class, st.substitute(bindings)))
+        for i, iname in enumerate(c.interfaces):
+            it = sig.interfaces[i] if sig and i < len(sig.interfaces) else JavaType.of_class(_dotted(iname))
+            supers.append((iname, it.substitute(bindings)))
+        for iname, st in supers:
+            if iname in seen:
+                continue
+            seen.add(iname)
+            sc = load(iname)
+            if sc is None:
+                continue
+            b = type_bindings(sc, st)
+            out.append((sc, b))
+            visit(sc, b)
+
+    visit(cls, {})
+    return out
+
+
 @dataclass
 class _Declaration:
     cls: ClassFile
@@ -249,37 +283,7 @@ class SpringScanner:
         return self._controller_cache[ann_type]
 
     def _ancestors(self, cls: ClassFile) -> list[tuple[ClassFile, dict[str, JavaType]]]:
-        """Superclases e interfaces cargables, con las variables de tipo ya ligadas."""
-        out: list[tuple[ClassFile, dict[str, JavaType]]] = []
-        seen: set[str] = {cls.this_class}
-
-        def visit(c: ClassFile, bindings: dict[str, JavaType]) -> None:
-            sig = None
-            if c.signature:
-                try:
-                    sig = parse_class_signature(c.signature)
-                except SignatureError:
-                    sig = None
-            supers: list[tuple[str, JavaType]] = []
-            if c.super_class and c.super_class != "java/lang/Object":
-                st = sig.superclass if sig else JavaType.of_class(_dotted(c.super_class))
-                supers.append((c.super_class, st.substitute(bindings)))
-            for i, iname in enumerate(c.interfaces):
-                it = sig.interfaces[i] if sig and i < len(sig.interfaces) else JavaType.of_class(_dotted(iname))
-                supers.append((iname, it.substitute(bindings)))
-            for iname, st in supers:
-                if iname in seen:
-                    continue
-                seen.add(iname)
-                sc = self.load(iname)
-                if sc is None:
-                    continue
-                b = type_bindings(sc, st)
-                out.append((sc, b))
-                visit(sc, b)
-
-        visit(cls, {})
-        return out
+        return ancestors(cls, self.load)
 
     # -- entrada pública ------------------------------------------------------
 
