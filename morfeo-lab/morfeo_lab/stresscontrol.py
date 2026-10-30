@@ -203,6 +203,7 @@ class Keeper:
         self.outcome: dict | None = None
         self.restored = 0
         self.looks = 0
+        self.tries, self.wait = 0, 0   # a stop not accepted yet: the next try after 1, 2, 4, then every 8 looks
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -229,9 +230,14 @@ class Keeper:
                          changes, st.get("auto"))
             auto = st.get("auto") or {}
             if self.outcome is None and auto.get("outcome") in OUTCOMES:
-                # only once the stop is accepted: before the scenario runs it is not yet, and the next look tries again
-                if self.on_outcome is None or self.on_outcome(auto):
+                # only once the stop is accepted: before the scenario runs it is not yet, and a later look tries again
+                if self.wait > 0:
+                    self.wait -= 1
+                elif self.on_outcome is None or self.on_outcome(auto):
                     self.outcome = auto
+                else:
+                    self.wait = min(2 ** self.tries, 8) - 1
+                    self.tries += 1
         elif self.seen is not None:
             g, eps, changes, auto = self.seen
             configure(self.lab, self.kube, **{**self.cfg, "global_mult": g, "endpoints": eps, "auto": None},

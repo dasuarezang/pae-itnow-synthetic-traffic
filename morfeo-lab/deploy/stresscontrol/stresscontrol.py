@@ -398,13 +398,17 @@ class Control:
         vivo = cfg["vivo"]
         g = st["global"]
         ep = {int(k): v for k, v in st["endpoints"].items()}
-        rows, users = [], vivo["sesiones_s"] * g * vivo.get("sesion_s", 0.0)
+        live = self._live(cfg.get("run"), cfg.get("scenario")) if st["running"] else {}
+        # the users at once, as the autopilot counts them: think time plus the answer time measured now
+        mean_s = live.get("total", {}).get("mean_s")
+        latency = mean_s if mean_s is not None else _latency_s((auto or {}).get("last") or {})
+        rows = []
+        users = vivo["sesiones_s"] * g * (vivo.get("sesion_s", 0.0) + vivo.get("peticiones_sesion", 1.0) * latency)
         for d in vivo["dedicadas"]:
             m = ep.get(d["estado"], 0.0)
-            users += d["sesiones_s"] * m * d.get("sesion_s", 0.0)
+            users += d["sesiones_s"] * m * (d.get("sesion_s", 0.0) + d.get("pasos", 1) * latency)
             rows.append({"index": d["estado"], "name": d["nombre"], "x1_rps": d["rps_x1"], "multiplier": m,
                          "requested_rps": d["rps_x1"] * (g + m), "dedicated_rps": d["rps_x1"] * m})
-        live = self._live(cfg.get("run"), cfg.get("scenario")) if st["running"] else {}
         for r in rows:
             r.update(live.get("endpoints", {}).get(r["name"], {}))
         active = math.ceil(vivo["clientes"] * g) if g else 0
@@ -428,6 +432,8 @@ class Control:
             "c4xx_rps": f'sum by (endpoint) (rate(morfeo_requests_total{{{sel},result="client_4xx"}}[30s]))',
             "p95_s": f"histogram_quantile(0.95, sum by (le, endpoint) "
                      f"(rate(morfeo_response_time_seconds_bucket{{{sel}}}[30s])))",
+            "mean_s": f"sum by (endpoint) (rate(morfeo_response_time_seconds_sum{{{sel}}}[30s])) / "
+                      f"sum by (endpoint) (rate(morfeo_response_time_seconds_count{{{sel}}}[30s]))",
         }
         per: dict[str, dict] = {}
         for key, expr in q.items():
@@ -436,6 +442,8 @@ class Control:
         total = {"rps": sum(v.get("rps") or 0 for v in per.values()),
                  "fail_rps": sum(v.get("fail_rps") or 0 for v in per.values()),
                  "c4xx_rps": sum(v.get("c4xx_rps") or 0 for v in per.values())}
+        timed = [v for v in per.values() if v.get("mean_s") is not None and v.get("rps")]
+        total["mean_s"] = (sum(v["mean_s"] * v["rps"] for v in timed) / sum(v["rps"] for v in timed)) if timed else None
         users = self._query(f'sum(morfeo_active_threads{{run="{run}",scenario="{scenario}"}})')
         total["users"] = _value(users[0]) if users else None
         for v in (*per.values(), total):
