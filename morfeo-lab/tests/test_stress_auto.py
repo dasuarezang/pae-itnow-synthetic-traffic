@@ -298,6 +298,14 @@ class Autopilot(unittest.TestCase):
                          "auto": {"start": 5000, "step": 1, "hold_s": 60}})
         self.assertEqual((c.state(), c.config["run"]), (before, "r1"))
 
+    def test_the_panel_warns_with_the_answer_time_too(self):
+        c, clock = auto_panel(start=1400, step=50, max_p95_ms=None)   # 840 users at once with fast answers
+        self.assertFalse(c.status()["generator_limit"])
+        c.tick(lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 6000.0, "mean_ms": 3000.0})
+        st = c.status()
+        self.assertAlmostEqual(st["requested_users"], 0.01 * 1400 * (60 + 3.5 * 3.0))   # 987 > 900
+        self.assertTrue(st["generator_limit"])
+
     def test_big_levels_in_grafana(self):
         self.assertEqual((script._level(1_000_000), script._level(2.5)), ("x1000000", "x2.5"))   # not x1e+06
 
@@ -323,6 +331,22 @@ class LabSide(unittest.TestCase):
                 k.check()
         self.assertEqual(len(stops), 2)                     # tried again until accepted, then never more
         self.assertIn("generators are the limit", stresscontrol.outcome_reason(stops[0]))
+
+    def test_the_keeper_spaces_its_tries(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        c.auto["level"] = 1700
+        c.tick(healthy(c))
+        st = json.loads(json.dumps(c.status()))
+        calls = []
+        cfg = dict(vivo=VIVO, run_id="r1", scenario="s", mode="auto", global_mult=1.0, endpoints={}, threads=1000)
+        with mock.patch.object(stresscontrol, "status", side_effect=lambda lab, kube, path="/api/status":
+                               st if path == "/api/status" else []):
+            k = stresscontrol.Keeper(LAB, mock.Mock(), on_outcome=lambda auto: calls.append(k.looks) or False, **cfg)
+            for _ in range(20):
+                k.check()
+        self.assertEqual(calls, [1, 2, 4, 8, 16])           # every 3 s, 6 s, 12 s, then every 24 s
+        self.assertIsNone(k.outcome)
 
     def test_a_stop_before_the_scenario_runs_is_not_accepted(self):
         from morfeo_lab.run.stop import StopServer
@@ -411,6 +435,31 @@ class Report(unittest.TestCase):
             page = (folder / "breaking-point.html").read_text(encoding="utf-8")
             self.assertIn("What saturated first", page)
             self.assertTrue((folder / "breaking-point.json").exists())
+
+
+    def test_after_a_person_takes_over_no_step_is_blamed(self):
+        manual = {"outcome": "manual", "level": 3.0, "step_started": 1200, "detail": {"at": 1250, "level": 3.0}}
+        steps = [{"level": 2.0, "start": 1100, "end": 1200}]
+        self.assertEqual(breaking._step_at(steps, manual, 1150), 2.0)
+        self.assertEqual(breaking._step_at(steps, manual, 1220), 3.0)
+        self.assertIsNone(breaking._step_at(steps, manual, 1300))   # the sliders set the load by then
+
+    def test_a_generator_out_of_cpu_first_is_said(self):
+        ts = [1000 + 5 * i for i in range(10)]
+        stress = {"run": "r1", "scenario": "s", "changes": [{"t": 1000}],
+                  "auto": {"outcome": "generator_limit", "level": 4.0, "step_started": 1000, "steps": [],
+                           "detail": {"level": 4.0, "users_needed": 2000, "threads": 1000}}}
+        metrics = {"generator_cpu_cores_max": [[t, 1.0 if t >= 1010 else 0.2] for t in ts],
+                   "generator_cpu_limit_cores": [[t, 1.0] for t in ts],
+                   "app_cpu_cores": [[t, 1.0 if t >= 1030 else 0.2] for t in ts],
+                   "app_cpu_limit_cores": [[t, 1.0] for t in ts]}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "stress.json").write_text(json.dumps(stress), encoding="utf-8")
+            (folder / "app-metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+            report = breaking.analyse(folder)
+        self.assertTrue(report["generator_first"])
+        self.assertIn("A load generator ran out of CPU before that", breaking.verdict(report))
 
 
 if __name__ == "__main__":
