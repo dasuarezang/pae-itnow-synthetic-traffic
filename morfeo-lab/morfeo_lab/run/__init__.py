@@ -13,7 +13,7 @@ from ..config import Target
 from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
-from .. import stresscontrol
+from .. import breaking, stresscontrol
 from ..killswitch import Killed, clear_marker, killed
 from ..images import Images
 from ..kube import Kube
@@ -127,6 +127,8 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     """`stress`: a stress test regulated live (see `stress`): the plan's live section and the starting multipliers."""
     kube, t = prepare(lab, target)
     seed = stresscontrol.seed_sql(t.postgres, stress["vivo"], t.name) if stress else None
+    if stress and stress.get("auto") and stress["auto"].get("max_p95_ms") is None:
+        stress["auto"]["max_p95_ms"] = (t.data.get("slo") or {}).get("p95_ms")   # the objective of the application
     files = expand_scenarios(refs)
     # validate everything BEFORE touching the cluster: fail fast
     scenarios: list[tuple[Scenario, dict | None]] = []
@@ -185,8 +187,16 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                     panel = dict(vivo=stress["vivo"], run_id=run_id, scenario=s.slug, mode=stress["mode"],
                                  global_mult=stress["global"], endpoints=stress["endpoints"],
                                  threads=count * threads if threads else None)
-                    stresscontrol.configure(lab, kube, **panel)
-                    keeper = stresscontrol.Keeper(lab, kube, **panel).start()
+                    stresscontrol.configure(lab, kube, **panel, auto=stress.get("auto"))
+
+                    def stop_at(auto, page=stop_page):
+                        # the staircase found the end: the same path as the stop page (the generators keep results)
+                        reason = stresscontrol.outcome_reason(auto)
+                        if page is not None:
+                            page.request("stress", reason)
+                        else:
+                            stop_running(lab, reason)
+                    keeper = stresscontrol.Keeper(lab, kube, on_outcome=stop_at, **panel).start()
                     ok(f"Stress control panel: {stresscontrol.panel_url(lab)}   "
                        f"{dim('(sliders: x1 is the normal traffic of the logs)')}")
                 sm = run_scenario(lab, t, s, run_dir, run_id, generators=generators, properties=properties,
@@ -262,14 +272,19 @@ def _end_stress(lab: dict, kube: Kube, folder: Path):
     stresscontrol.idle(lab, kube)
     if st and st.get("configured"):
         folder.mkdir(parents=True, exist_ok=True)
-        keep = {k: st.get(k) for k in ("run", "scenario", "mode", "x1", "global", "endpoints")}
+        keep = {k: st.get(k) for k in ("run", "scenario", "mode", "x1", "global", "endpoints", "auto")}
         keep["changes"] = changes if isinstance(changes, list) else st.get("changes")
         (folder / "stress.json").write_text(json.dumps(keep, indent=2, ensure_ascii=False), encoding="utf-8")
+        report = breaking.analyse(folder)
+        if report:
+            step("Breaking point")
+            info(breaking.verdict(report))
+            kv("Report", rel(folder / "breaking-point.html"))
 
 
 def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, tag: str | None,
            endpoint: str | None, keep_job: bool, open_page: bool, jmeter_report: bool, properties: dict[str, str],
-           autostop: bool) -> int:
+           autostop: bool, auto: dict | None = None) -> int:
     """`morfeo-lab stress`: a plan of `morfeo jmeter --mode live`, with the load set live on the control panel.
     Without `endpoint`, it starts at x1 of the normal traffic of the logs (every endpoint, with the share of the logs);
     with it, at x1 of that endpoint alone. From there the sliders of the panel set the load."""
@@ -281,14 +296,20 @@ def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, 
     if fixed:
         raise LabError("--prop " + ", ".join(fixed) + ": the lab sets it for a stress test (the accounts it adds and "
                        "the panel the plan reads); leave it out")
-    if endpoint:
-        mode, global_mult, endpoints = "endpoint", 0.0, {stresscontrol.endpoint_index(vivo, endpoint): 1.0}
+    index = stresscontrol.endpoint_index(vivo, endpoint) if endpoint else None
+    start = float(auto["start"]) if auto else 1.0
+    if index is not None:
+        mode, global_mult, endpoints = "endpoint", 0.0, {index: start}
     else:
-        mode, global_mult, endpoints = "manual", 1.0, {}
+        mode, global_mult, endpoints = "manual", start, {}
+    if auto:
+        mode = "auto-endpoint" if index is not None else "auto"
+        auto = {**auto, "target": index if index is not None else "global"}
     props = {**properties, "control_url": stresscontrol.control_url(lab)}
     return run(lab, [str(files[0])], target=target, generators=generators, tag=tag or "stress", reset=True, fresh=False,
                keep_job=keep_job, open_page=open_page, baseline=None, jmeter_report=jmeter_report, properties=props,
-               autostop=autostop, stress={"vivo": vivo, "mode": mode, "global": global_mult, "endpoints": endpoints})
+               autostop=autostop, stress={"vivo": vivo, "mode": mode, "global": global_mult, "endpoints": endpoints,
+                                          "auto": auto})
 
 
 def new_run_dir(lab: dict, tag: str | None) -> tuple[str, Path]:

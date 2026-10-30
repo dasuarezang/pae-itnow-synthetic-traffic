@@ -276,6 +276,11 @@ def marks() -> list[dict]:
     return [
         ann("Test stopped", f"max by (run, scenario, by, reason) (morfeo_stop_requested_seconds{{{S}}}) * 1000",
             "yellow", "Test stopped ({{by}})", "{{reason}}"),
+        ann("Stress step", f"max by (run, scenario, level) (morfeo_stress_step_seconds{{{S}}}) * 1000",
+            "blue", "Stress step {{level}}", "automatic staircase: next step of the load"),
+        ann("Stress end", f"max by (run, scenario, outcome, level) (morfeo_stress_end_seconds{{{S}}}) * 1000",
+            "purple", "Staircase ended ({{outcome}}) at {{level}}", "break: the server failed; generator_limit: "
+            "the generators could not send more; manual: a person took over"),
         ann("JMeter killed", f"max by (run, scenario, by) (morfeo_kill_requested_seconds{{{S}}}) * 1000",
             "red", "JMeter KILLED ({{by}})", "Emergency button: the generators were killed at once; the results are lost"),
         ann("First server error",

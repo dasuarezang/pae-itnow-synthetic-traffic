@@ -144,21 +144,40 @@ def _post(lab: dict, kube: Kube, path: str, body: dict) -> dict:
 
 
 def configure(lab: dict, kube: Kube, *, vivo: dict, run_id: str, scenario: str, mode: str, global_mult: float,
-              endpoints: dict[int, float], threads: int | None, changes: list | None = None) -> dict:
+              endpoints: dict[int, float], threads: int | None, changes: list | None = None, auto: dict | None = None,
+              auto_state: dict | None = None) -> dict:
     return _post(lab, kube, "/api/configure", {"vivo": vivo, "run": run_id, "scenario": scenario, "mode": mode,
                                                "global": global_mult, "endpoints": endpoints, "threads": threads,
-                                               "changes": changes or []})
+                                               "changes": changes or [], "auto": auto, "auto_state": auto_state})
+
+
+OUTCOMES = {"break": "the server broke", "generator_limit": "the generators are the limit, not the server"}
+
+
+def outcome_reason(auto: dict) -> str:
+    """The sentence of the stop request: why the automatic staircase stopped the test."""
+    d = auto.get("detail") or {}
+    if auto["outcome"] == "break":
+        p95 = f", p95 {d['p95_ms']:.0f} ms" if d.get("p95_ms") is not None else ""
+        fail = f"{d['fail_pct']:.2f} % server errors" if d.get("fail_pct") is not None else "no data"
+        healthy = d.get("last_healthy_level")
+        return (f"Breaking point at x{auto['level']:g} of the normal traffic: {fail}{p95}"
+                + (f"; last healthy step x{healthy:g}" if healthy is not None else ""))
+    return (f"The generators are the limit at x{auto['level']:g}: {d.get('rps') or 0:.1f} of "
+            f"{d.get('requested_rps') or 0:.1f} req/s arrive while the server is healthy (use more --generators)")
 
 
 class Keeper:
     """Keeps the panel configured while a test runs. A panel that comes back empty (a new pod: the eviction of its
     node, `up` run again) is configured again with the last multipliers and the whole history the lab saw. The
     generators keep the last multipliers meanwhile, so the load does not stop."""
-    EVERY_S = 10
+    EVERY_S = 3
 
-    def __init__(self, lab: dict, kube: Kube, **cfg):
-        self.lab, self.kube, self.cfg = lab, kube, cfg
-        self.seen: tuple[float, dict, list] | None = None
+    def __init__(self, lab: dict, kube: Kube, on_outcome=None, **cfg):
+        """`on_outcome(auto)`: called once when the automatic staircase ends with a break or the generator limit."""
+        self.lab, self.kube, self.cfg, self.on_outcome = lab, kube, cfg, on_outcome
+        self.seen: tuple[float, dict, list, dict | None] | None = None
+        self.outcome: dict | None = None
         self.restored = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -179,10 +198,16 @@ class Keeper:
             changes = status(self.lab, self.kube, "/api/changes")
             # the status lists the endpoints as rows of the panel, each with its multiplier
             self.seen = (st["global"], {int(r["index"]): r["multiplier"] for r in st["endpoints"] if r.get("multiplier")},
-                         changes if isinstance(changes, list) else [])
+                         changes if isinstance(changes, list) else [], st.get("auto"))
+            auto = st.get("auto") or {}
+            if self.outcome is None and auto.get("outcome") in OUTCOMES:
+                self.outcome = auto
+                if self.on_outcome:
+                    self.on_outcome(auto)
         elif self.seen is not None:
-            g, eps, changes = self.seen
-            configure(self.lab, self.kube, **{**self.cfg, "global_mult": g, "endpoints": eps}, changes=changes)
+            g, eps, changes, auto = self.seen
+            configure(self.lab, self.kube, **{**self.cfg, "global_mult": g, "endpoints": eps, "auto": None},
+                      changes=changes, auto_state=auto)
             self.restored += 1
 
     def _run(self):

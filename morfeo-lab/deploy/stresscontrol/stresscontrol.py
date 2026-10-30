@@ -10,6 +10,7 @@ when the terminal that runs the test is gone. `morfeo-lab up` mounts this file f
     POST /api/set          {"global": x, "endpoints": {"<i>": x}}: the panel moves a slider
     POST /api/configure    the lab starts a stress test (the normal traffic of the plan, the run, the generators)
     POST /api/idle         the lab ends it: no load until the next one
+    POST /api/auto         {"action": "pause" | "resume" | "back" | "set", "step": x, "hold_s": s}: the staircase
     GET  /metrics          morfeo_stress_multiplier{run, scenario, endpoint}: Grafana draws the changes
     GET  /healthz          ready
 
@@ -21,6 +22,13 @@ standard library: the generator image has Python and nothing else is needed.
 
 The state is saved to a file (STATE_FILE, an emptyDir) after every change and read back on start: if the container
 restarts during a test, the load and the history go on where they were.
+
+The automatic staircase (`morfeo-lab stress --auto`) runs here too, so it goes on without the terminal: it starts at
+`start`, adds `step` (in x1 units) every `hold_s` seconds to the global multiplier or to one endpoint, and every 2 s
+looks at the last 15 s in Prometheus. The server breaks when more than `max_error_pct` % of the requests are server
+errors, or the p95 is above `max_p95_ms`, for 10 s in a row. At the end of a step, if the requests that arrive are
+less than 70 % of the ones asked for while the server is healthy, the generators are the limit, not the server. Either
+way the staircase stops there and the lab stops the test. Moving a slider hands the load over to the person.
 """
 from __future__ import annotations
 
@@ -35,6 +43,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_MULTIPLIER = 1_000_000
+BREAK_FOR_S = 10          # the server must fail for this long in a row
+WINDOW = "15s"            # what the autopilot looks at
+GENERATOR_SHARE = 0.7     # less than this share of the requests asked for arrive: the generators are the limit
 FAILURES = 'result=~"server_5xx|network|assertion"'
 
 
@@ -48,6 +59,7 @@ class Control:
         self.version = 0
         self.changes: list[dict] = []        # every move of a slider, for the results of the test
         self.running = False
+        self.auto: dict | None = None        # the automatic staircase, when there is one
         self._load()
 
     def _load(self):
@@ -60,6 +72,7 @@ class Control:
             self.global_mult = float(saved.get("global", 0.0))
             self.endpoints = {int(k): float(v) for k, v in (saved.get("endpoints") or {}).items()}
             self.version, self.changes = int(saved.get("version", 0)), list(saved.get("changes") or [])
+            self.auto = saved.get("auto")
         except (OSError, ValueError, TypeError):
             pass   # a broken file: start empty
 
@@ -71,7 +84,7 @@ class Control:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"config": self.config, "running": self.running, "global": self.global_mult,
                            "endpoints": {str(k): v for k, v in self.endpoints.items()}, "version": self.version,
-                           "changes": self.changes}, fh)
+                           "changes": self.changes, "auto": self.auto}, fh)
             os.replace(tmp, self.state_file)
         except OSError as e:   # the change is applied anyway; only a restart would lose it
             sys.stderr.write(f"stresscontrol: could not save the state ({e})\n")
@@ -87,8 +100,32 @@ class Control:
             self.endpoints = {int(k): _mult(v) for k, v in (cfg.get("endpoints") or {}).items()}
             self.running = True
             self.changes = list(cfg.get("changes") or [])   # the lab restoring a panel that lost its state
+            self.auto = None
+            if cfg.get("auto_state"):                       # ... with its staircase
+                self.auto = cfg["auto_state"]
+            elif cfg.get("auto"):
+                self.auto = self._new_auto(cfg["auto"], len(vivo["dedicadas"]))
+                self._apply(self.auto["level"])
             self._changed("lab")
             return self._state()
+
+    def _new_auto(self, a: dict, n: int) -> dict:
+        target = a.get("target", "global")
+        if target != "global" and not (isinstance(target, int) and 0 <= target < n):
+            raise ValueError(f"the staircase target must be 'global' or an endpoint from 0 to {n - 1}")
+        start, step, hold = _mult(a.get("start", 1.0)), _mult(a.get("step", 0.5)), float(a.get("hold_s", 60))
+        if step <= 0 or not 5 <= hold <= 3600:
+            raise ValueError("the step must be more than 0 and the hold between 5 and 3600 s")
+        return {"target": target, "start": start, "step": step, "hold_s": hold,
+                "max_error_pct": float(a.get("max_error_pct", 5.0)), "max_p95_ms": a.get("max_p95_ms"),
+                "active": True, "paused": False, "level": start, "step_started": self.clock(), "steps": [],
+                "outcome": None, "detail": None, "breach_since": None, "last": None}
+
+    def _apply(self, level: float):
+        if self.auto["target"] == "global":
+            self.global_mult = level
+        else:
+            self.endpoints[int(self.auto["target"])] = level
 
     def idle(self) -> dict:
         with self.lock:
@@ -110,8 +147,124 @@ class Control:
                 if not 0 <= i < n:
                     raise ValueError(f"there is no endpoint {i}")
                 self.endpoints[i] = _mult(v)
+            if self.auto and self.auto["active"]:   # a person takes over: the staircase stops where it was
+                self.auto["active"] = False
+                self.auto["outcome"] = "manual"
+                self.auto["detail"] = {"at": round(self.clock(), 3), "level": self.auto["level"]}
             self._changed("panel")
             return self._state()
+
+    # ---------------------------------------------------------------- the automatic staircase
+    def auto_action(self, body: dict) -> dict:
+        with self.lock:
+            a = self.auto
+            if not self.running or not a or not a["active"]:
+                raise ValueError("no automatic staircase is running")
+            action = body.get("action")
+            if action == "pause":
+                a["paused"] = True
+            elif action == "resume":
+                a["paused"], a["step_started"] = False, self.clock()
+            elif action == "back":
+                a["level"] = max(a["start"], a["level"] - a["step"])
+                a["step_started"] = self.clock()
+                self._apply(a["level"])
+            elif action == "set":
+                if "step" in body:
+                    step = _mult(body["step"])
+                    if step <= 0:
+                        raise ValueError("the step must be more than 0")
+                    a["step"] = step
+                if "hold_s" in body:
+                    hold = float(body["hold_s"])
+                    if not 5 <= hold <= 3600:
+                        raise ValueError("the hold must be between 5 and 3600 s")
+                    a["hold_s"] = hold
+            else:
+                raise ValueError("action must be pause, resume, back or set")
+            self._changed(f"auto:{action}")
+            return self._public_auto()
+
+    def tick(self, measure=None) -> str | None:
+        """One look of the autopilot (every 2 s): break, generator limit or the next step. Returns the outcome."""
+        with self.lock:
+            a = self.auto
+            if not self.running or not a or not a["active"] or a["outcome"]:
+                return a and a["outcome"]
+            cfg = self.config
+        m = (measure or self._measure)(cfg.get("run"), cfg.get("scenario"))
+        now = self.clock()
+        with self.lock:
+            a = self.auto
+            if not a or not a["active"] or a["outcome"]:
+                return a and a["outcome"]
+            requested = self._requested_rps()
+            a["last"] = {**m, "requested_rps": requested, "t": round(now, 3)}
+            p95_limit = a.get("max_p95_ms")
+            failing = ((m.get("fail_pct") or 0) > a["max_error_pct"]
+                       or (p95_limit is not None and (m.get("p95_ms") or 0) > float(p95_limit)))
+            if failing:
+                a["breach_since"] = a["breach_since"] or now
+                if now - a["breach_since"] >= BREAK_FOR_S:
+                    self._finish("break", m, requested, now)
+                    return "break"
+            else:
+                a["breach_since"] = None
+            if a["paused"] or now - a["step_started"] < a["hold_s"]:
+                return None
+            self._close_step(m, requested, now)
+            if not failing and requested > 0 and (m.get("rps") or 0) < GENERATOR_SHARE * requested:
+                self._finish("generator_limit", m, requested, now)
+                return "generator_limit"
+            a["level"] = round(a["level"] + a["step"], 6)
+            a["step_started"] = now
+            self._apply(a["level"])
+            self._changed("auto")
+            return None
+
+    def _close_step(self, m: dict, requested: float, now: float):
+        a = self.auto
+        a["steps"].append({"level": a["level"], "start": round(a["step_started"], 3), "end": round(now, 3),
+                           "requested_rps": requested, "rps": m.get("rps"), "p95_ms": m.get("p95_ms"),
+                           "fail_pct": m.get("fail_pct"), "c4xx_pct": m.get("c4xx_pct")})
+
+    def _finish(self, outcome: str, m: dict, requested: float, now: float):
+        a = self.auto
+        healthy = [s for s in a["steps"] if (s.get("fail_pct") or 0) <= a["max_error_pct"]]
+        a["outcome"], a["active"] = outcome, False
+        a["detail"] = {"at": round(now, 3), "level": a["level"], "requested_rps": requested, **m,
+                       "last_healthy_level": healthy[-1]["level"] if healthy else None}
+        self._changed(f"auto:{outcome}")
+
+    def _requested_rps(self) -> float:
+        vivo = self.config["vivo"]
+        return sum(d["rps_x1"] * (self.global_mult + self.endpoints.get(d["estado"], 0.0)) for d in vivo["dedicadas"])
+
+    def _measure(self, run: str | None, scenario: str | None) -> dict:
+        """All the endpoints together, over the last 15 s: req/s, server errors, 4xx and p95."""
+        if not self.prometheus or not run:
+            return {}
+        sel = f'run="{run}",scenario="{scenario}",stage="main"'
+
+        def one(expr):
+            rows = self._query(expr)
+            return _value(rows[0]) if rows else None
+        rps = one(f"sum(rate(morfeo_requests_total{{{sel}}}[{WINDOW}]))")
+        fail = one(f"sum(rate(morfeo_requests_total{{{sel},{FAILURES}}}[{WINDOW}]))")
+        c4xx = one(f'sum(rate(morfeo_requests_total{{{sel},result="client_4xx"}}[{WINDOW}]))')
+        p95 = one(f"histogram_quantile(0.95, sum by (le) (rate(morfeo_response_time_seconds_bucket{{{sel}}}[{WINDOW}])))")
+        return {"rps": rps, "fail_pct": 100 * (fail or 0) / rps if rps else None,
+                "c4xx_pct": 100 * (c4xx or 0) / rps if rps else None, "p95_ms": p95 * 1000 if p95 is not None else None}
+
+    def _public_auto(self) -> dict | None:
+        a = self.auto
+        if not a:
+            return None
+        out = {k: v for k, v in a.items() if k != "breach_since"}
+        out["next_in_s"] = (max(0.0, a["hold_s"] - (self.clock() - a["step_started"]))
+                            if a["active"] and not a["paused"] else None)
+        out["failing_for_s"] = round(self.clock() - a["breach_since"], 1) if a.get("breach_since") else 0
+        return out
 
     def _changed(self, by: str):
         self.version += 1
@@ -137,6 +290,7 @@ class Control:
             st = self._state()
             cfg = json.loads(json.dumps(self.config)) if self.config else None
             changes = list(self.changes[-50:])
+            auto = json.loads(json.dumps(self._public_auto()))
         if not cfg:
             return {**st, "configured": False}
         vivo = cfg["vivo"]
@@ -159,7 +313,7 @@ class Control:
                 "sessions_rps": vivo["rps_x1"] * g, "requested_users": users,
                 "accounts": {"active": active, "pool": vivo["pool"], "reused": active > vivo["pool"]},
                 "threads": threads, "generator_limit": bool(threads and users > threads * 0.9),
-                "endpoints": rows, "live": live.get("total", {}), "changes": changes}
+                "endpoints": rows, "live": live.get("total", {}), "changes": changes, "auto": auto}
 
     def _live(self, run: str | None, scenario: str | None) -> dict:
         """Per endpoint and in total: req/s, p95, server errors and 4xx of the last 30 s, and the users."""
@@ -199,6 +353,7 @@ class Control:
     def metrics(self) -> str:
         with self.lock:
             cfg, st = self.config, self._state()
+            auto = json.loads(json.dumps(self.auto)) if self.auto else None
         lines = ["# HELP morfeo_stress_multiplier Multiplier of the normal traffic set on the stress control panel",
                  "# TYPE morfeo_stress_multiplier gauge"]
         if cfg and st["running"]:
@@ -207,6 +362,21 @@ class Control:
             for d in cfg["vivo"]["dedicadas"]:
                 m = st["endpoints"].get(str(d["estado"]), 0.0)
                 lines.append(f'morfeo_stress_multiplier{{{labels},endpoint="{_esc(d["nombre"])}"}} {m}')
+        if cfg and auto:
+            # the moment each step started and the moment the staircase ended: marks on the Grafana charts
+            labels = f'run="{_esc(cfg.get("run", "?"))}",scenario="{_esc(cfg.get("scenario", "?"))}"'
+            lines += ["# HELP morfeo_stress_step_seconds When each step of the automatic staircase started",
+                      "# TYPE morfeo_stress_step_seconds gauge"]
+            steps = [(s["level"], s["start"]) for s in auto["steps"]]
+            if auto["active"] or auto["outcome"]:
+                steps.append((auto["level"], auto["step_started"]))
+            for level, start in dict(steps).items():
+                lines.append(f'morfeo_stress_step_seconds{{{labels},level="x{level:g}"}} {start:.3f}')
+            if auto["outcome"] and auto.get("detail"):
+                lines += ["# HELP morfeo_stress_end_seconds When the automatic staircase ended, and why",
+                          "# TYPE morfeo_stress_end_seconds gauge",
+                          f'morfeo_stress_end_seconds{{{labels},outcome="{auto["outcome"]}",'
+                          f'level="x{auto["level"]:g}"}} {auto["detail"]["at"]:.3f}']
         return "\n".join(lines) + "\n"
 
 
@@ -257,11 +427,32 @@ td .ctl{grid-template-columns:minmax(160px,1fr) 96px}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.muted{color:var(--muted)}
 .note{border-left:3px solid var(--warn);padding:6px 10px;margin:8px 0;background:#201a0c;border-radius:0 6px 6px 0}
 .off{opacity:.5}
+.auto{border-color:var(--accent)}.auto .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:6px 0}
+.auto label{color:var(--muted);font-size:12px}.auto input[type=number]{width:90px}
+button{font:inherit;background:#0c0f13;color:var(--ink);border:1px solid var(--rule);border-radius:6px;padding:6px 12px;
+cursor:pointer}button:hover,button:focus-visible{border-color:var(--accent);outline:none}
+.big{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.banner{border-radius:8px;padding:10px 14px;margin:8px 0;font-weight:600}
+.banner.break{background:#3a1210;border:1px solid var(--bad)}.banner.gen{background:#201a0c;border:1px solid var(--warn)}
+.banner.man{background:#0f1c2e;border:1px solid var(--accent)}
 </style>
 <h1>Stress control</h1>
 <p class="sub" id="sub">Waiting for the lab…</p>
 <div class="bar" id="tiles"></div>
 <div id="notes"></div>
+<div class="card auto" id="autoCard" hidden>
+  <h2>Automatic staircase</h2>
+  <div id="autoBanner"></div>
+  <div class="row"><span class="big" id="autoLevel"></span><span class="muted" id="autoText"></span></div>
+  <div class="row">
+    <label for="autoStep">Step (x of normal)</label><input type="number" id="autoStep" min="0" step="any">
+    <label for="autoHold">Hold (s)</label><input type="number" id="autoHold" min="5" max="3600" step="1">
+    <button id="autoApply">Apply</button><button id="autoPause">Pause</button><button id="autoBack">Step back</button>
+  </div>
+  <div class="tbl"><table><thead><tr><th>Step</th><th>Requested</th><th>Actual</th><th>p95</th><th>Server errors</th>
+  <th>4xx</th></tr></thead><tbody id="autoRows"></tbody></table></div>
+  <p class="muted" style="margin:6px 0 0">Moving any slider below hands the load over to you: the staircase stops.</p>
+</div>
 <div class="card" id="globalCard">
   <h2>All traffic, with the share of the logs (Markov sessions)</h2>
   <div class="ctl"><div><input type="range" id="g" min="0" max="1000" step="1" aria-label="Global multiplier">
@@ -327,8 +518,35 @@ function render(){const s=status;if(!s)return;
     $("a"+i).textContent=fmt(r.rps)+" req/s";$("p"+i).innerHTML=r.p95_s==null?"–":fmt(r.p95_s*1000,0)+" ms";
     $("f"+i).innerHTML='<span class="'+cls(r.fail_pct,1,5)+'">'+pct(r.fail_pct)+"</span>";
     $("c"+i).innerHTML='<span class="'+cls(r.c4xx_pct,20,50)+'">'+pct(r.c4xx_pct)+"</span>"});scale()}
-async function poll(){try{const r=await fetch("/api/status",{cache:"no-store"});status=await r.json();render()}catch(e){}
-  setTimeout(poll,2000)}
+async function auto(body){try{const r=await fetch("/api/auto",{method:"POST",headers:{"Content-Type":"application/json"},
+  body:JSON.stringify(body)});if(r.ok)poll(true)}catch(e){}}
+$("autoPause").addEventListener("click",()=>auto({action:status&&status.auto&&status.auto.paused?"resume":"pause"}));
+$("autoBack").addEventListener("click",()=>auto({action:"back"}));
+$("autoApply").addEventListener("click",()=>auto({action:"set",step:+$("autoStep").value,hold_s:+$("autoHold").value}));
+function renderAuto(s){const a=s.auto,card=$("autoCard");card.hidden=!a;if(!a)return;
+  const target=a.target==="global"?"all traffic (share of the logs)":(s.endpoints.find(r=>r.index===a.target)||{}).name;
+  $("autoLevel").textContent="x"+fmt(a.level,2);
+  const last=a.last||{};$("autoText").textContent=" of the normal traffic on "+target+
+    (a.active?(a.paused?" · paused":" · next step in "+fmt(a.next_in_s,0)+" s"):"")+
+    (a.failing_for_s?" · failing for "+fmt(a.failing_for_s,0)+" s":"");
+  if(document.activeElement!==$("autoStep"))$("autoStep").value=a.step;
+  if(document.activeElement!==$("autoHold"))$("autoHold").value=a.hold_s;
+  $("autoPause").textContent=a.paused?"Resume":"Pause";
+  ["autoPause","autoBack","autoApply"].forEach(id=>$(id).disabled=!a.active);
+  const d=a.detail||{};let b="";
+  if(a.outcome==="break")b='<div class="banner break">The server broke at x'+fmt(a.level,2)+": "+pct(d.fail_pct)+
+    " server errors, p95 "+(d.p95_ms==null?"–":fmt(d.p95_ms,0)+" ms")+". Last healthy step: "+
+    (d.last_healthy_level==null?"none":"x"+fmt(d.last_healthy_level,2))+". The lab stops the test.</div>";
+  else if(a.outcome==="generator_limit")b='<div class="banner gen">The generators are the limit at x'+fmt(a.level,2)+
+    ": "+fmt(d.rps)+" of "+fmt(d.requested_rps)+" req/s arrive while the server is healthy. Use more --generators.</div>";
+  else if(a.outcome==="manual")b='<div class="banner man">You took over at x'+fmt(d.level,2)+": the staircase stopped.</div>";
+  $("autoBanner").innerHTML=b;
+  $("autoRows").innerHTML=a.steps.map(t=>"<tr><td>x"+fmt(t.level,2)+"</td><td>"+fmt(t.requested_rps)+" req/s</td><td>"+
+    fmt(t.rps)+" req/s</td><td>"+(t.p95_ms==null?"–":fmt(t.p95_ms,0)+" ms")+'</td><td class="'+cls(t.fail_pct,1,5)+'">'+
+    pct(t.fail_pct)+"</td><td>"+pct(t.c4xx_pct)+"</td></tr>").join("")}
+async function poll(once){try{const r=await fetch("/api/status",{cache:"no-store"});status=await r.json();render();
+  renderAuto(status)}catch(e){}
+  if(once!==true)setTimeout(poll,2000)}
 scale();poll();
 </script></html>"""
 
@@ -394,6 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.control.configure(body))
             elif path == "/api/idle":
                 self._json(200, self.control.idle())
+            elif path == "/api/auto":
+                self._json(200, self.control.auto_action(body))
             else:
                 self._send(404, b"not found", "text/plain")
         except (ValueError, TypeError, KeyError) as e:
@@ -407,6 +627,15 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     Handler.control = Control(os.environ.get("PROMETHEUS_URL") or None, state_file=os.environ.get("STATE_FILE") or None)
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
+
+    def autopilot():
+        while True:
+            time.sleep(2)
+            try:
+                Handler.control.tick()
+            except Exception as e:   # the panel must stay up
+                sys.stderr.write(f"stresscontrol: autopilot: {e}\n")
+    threading.Thread(target=autopilot, daemon=True).start()
     sys.stderr.write("stresscontrol: ready\n")
     server.serve_forever()
 
