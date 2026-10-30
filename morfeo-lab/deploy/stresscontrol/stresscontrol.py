@@ -32,7 +32,10 @@ is above `max_p95_ms`, or no answer comes back while the generators are sending,
 step the autopilot works out the users that step needs at the same time (Little's law: sessions per second x how long
 a session lasts, the think time of the logs plus the measured answer time of its requests): if they do not fit in 90 %
 of the threads of the generators, the generators would be the limit, not the server, and the staircase stops before
-it. Either way the lab stops the test. Moving a slider hands the load over to the person.
+it; unless it is the answer time that grew (the same step would fit with the answer time of the first step): then the
+server is slowing down, and that is its breaking point. Either way the lab stops the test. Once a stop is asked for
+(by a person, the time limit or the staircase itself: the generators publish it), the staircase stands still: a test
+that winds down is not a server that broke. Moving a slider hands the load over to the person.
 """
 from __future__ import annotations
 
@@ -51,6 +54,7 @@ BREAK_FOR_S = 10          # the server must fail for this long in a row
 WINDOW = "15s"            # what the autopilot looks at
 FAILURES = 'result=~"server_5xx|network|assertion"'
 THREADS_SHARE = 0.9       # the users a step needs must fit in this share of the threads of the generators
+SLOWER = 0.10             # the answer time adds more than this share of users: the server, not the generators
 
 
 class Control:
@@ -76,7 +80,7 @@ class Control:
             self.global_mult = float(saved.get("global", 0.0))
             self.endpoints = {int(k): float(v) for k, v in (saved.get("endpoints") or {}).items()}
             self.version, self.changes = int(saved.get("version", 0)), list(saved.get("changes") or [])
-            self.auto = saved.get("auto")
+            self.auto = _restored(saved["auto"]) if saved.get("auto") else None
         except (OSError, ValueError, TypeError):
             pass   # a broken file: start empty
 
@@ -99,20 +103,24 @@ class Control:
         if not isinstance(vivo.get("dedicadas"), list) or "sesiones_s" not in vivo:
             raise ValueError("the plan has no live section (morfeo jmeter --mode live)")
         with self.lock:
+            old = (self.config, self.global_mult, self.endpoints)
             self.config = cfg
-            self.global_mult = _mult(cfg.get("global", 1.0))
-            self.endpoints = {int(k): _mult(v) for k, v in (cfg.get("endpoints") or {}).items()}
+            try:
+                self.global_mult = _mult(cfg.get("global", 1.0))
+                self.endpoints = {int(k): _mult(v) for k, v in (cfg.get("endpoints") or {}).items()}
+                auto = None
+                if cfg.get("auto_state"):                   # the lab restoring a panel that lost its state
+                    auto = _restored(cfg["auto_state"])
+                elif cfg.get("auto"):
+                    auto = self._new_auto(cfg["auto"], len(vivo["dedicadas"]))
+            except (ValueError, TypeError, KeyError):
+                self.config, self.global_mult, self.endpoints = old   # a refused test changes nothing
+                raise
             self.running = True
-            self.changes = list(cfg.get("changes") or [])   # the lab restoring a panel that lost its state
-            self.auto = None
-            if cfg.get("auto_state"):                       # ... with its staircase (as /api/status showed it)
-                a = {k: v for k, v in cfg["auto_state"].items() if k not in ("next_in_s", "failing_for_s")}
-                a.update(breach_since=None, tick_at=None)       # the count of a failure starts again
-                a.setdefault("held_s", 0.0)
-                self.auto = a
-            elif cfg.get("auto"):
-                self.auto = self._new_auto(cfg["auto"], len(vivo["dedicadas"]))
-                self._apply(self.auto["level"])
+            self.changes = list(cfg.get("changes") or [])
+            self.auto = auto
+            if auto and cfg.get("auto") and not cfg.get("auto_state"):
+                self._apply(auto["level"])
             self._changed("lab")
             return self._state()
 
@@ -128,7 +136,7 @@ class Control:
         if not 0 <= max_error < 100 or (p95 is not None and not float(p95) > 0):
             raise ValueError("the error limit must be from 0 to less than 100 % and the p95 limit more than 0 ms")
         threads = (self.config or {}).get("threads")
-        needed = self._users_at(start, target)
+        needed = self._users_at(start, target, 0.0, {})
         if threads and needed > THREADS_SHARE * threads:
             raise ValueError(f"the first step, x{start:g}, already needs {needed:,.0f} users at once and the generators "
                              f"have {threads:,} threads: start lower or use more generators")
@@ -136,7 +144,7 @@ class Control:
         return {"target": target, "start": start, "step": step, "hold_s": hold, "max_error_pct": max_error,
                 "max_p95_ms": None if p95 is None else float(p95), "active": True, "paused": False, "level": start,
                 "step_started": None, "held_s": 0.0, "tick_at": None, "steps": [], "outcome": None, "detail": None,
-                "breach_since": None, "last": None}
+                "breach_since": None, "last": None, "base_latency_s": None, "stopping": False}
 
     def _apply(self, level: float):
         if self.auto["target"] == "global":
@@ -224,29 +232,43 @@ class Control:
             a["last"] = {**m, "requested_rps": requested, "t": round(now, 3)}
             if not m:
                 return None   # no figures (Prometheus does not answer): wait, do not climb blind
+            if m.get("stopping"):
+                # a stop was asked for (a person, the time limit): the test winds down, nothing here is a break
+                a["breach_since"], a["stopping"] = None, True
+                return None
             if a["step_started"] is None:
                 if not (m.get("rps") or 0) > 0:
                     return None   # the generators have not sent anything yet: the first step starts with the traffic
                 a["step_started"], a["held_s"] = now, 0.0
                 self._changed("auto:start")
                 return None
-            if self._breach(m, requested):
+            cause = self._breach(m, requested)
+            if cause:
                 a["breach_since"] = a.get("breach_since") or now
                 if now - a["breach_since"] >= BREAK_FOR_S:
-                    self._finish("break", m, requested, now)
+                    self._finish("break", {**m, "cause": cause}, requested, now)
                     return "break"
-            else:
-                a["breach_since"] = None
-            if a["paused"]:
-                return None
+                return None   # failing now: no new step until it is clear whether it breaks
+            a["breach_since"] = None
+            if a["paused"] or not (m.get("rps") or 0) > 0:
+                return None   # only the seconds with answers count towards the hold
             a["held_s"] = a.get("held_s", 0.0) + (now - last_tick if last_tick is not None else 0.0)
             if a["held_s"] < a["hold_s"]:
                 return None
             self._close_step(m, requested, now)
+            if a.get("base_latency_s") is None:
+                a["base_latency_s"] = _latency_s(m)   # the answer time of the first step: the server at ease
             threads = cfg.get("threads")
             following = round(a["level"] + a["step"], 6)
             needed = self._users_at(following, a["target"], _latency_s(m))
             if threads and needed > THREADS_SHARE * threads:
+                at_ease = self._users_at(following, a["target"], a["base_latency_s"])
+                if at_ease <= THREADS_SHARE * threads and needed - at_ease > SLOWER * at_ease:
+                    # it would fit if the server answered as fast as at the start: the server is slowing down
+                    self._finish("break", {**m, "cause": "slow", "next_level": following, "users_needed": needed,
+                                           "base_latency_ms": a["base_latency_s"] * 1000, "threads": threads},
+                                 requested, now)
+                    return "break"
                 # the next step needs more users at once than the generators have threads: from there on the
                 # generators, not the server, would set the limit (the requests would just not be sent)
                 self._finish("generator_limit", {**m, "next_level": following, "users_needed": needed,
@@ -258,13 +280,16 @@ class Control:
             self._changed("auto")
             return None
 
-    def _breach(self, m: dict, requested: float) -> bool:
-        """Too many server errors, a p95 above the objective, or a server that does not answer at all: requests are
-        asked for, the generators have users waiting and nothing comes back in 15 s."""
+    def _breach(self, m: dict, requested: float) -> str | None:
+        """Why the server fails now, or None: too many server errors ("errors"), a p95 above the objective ("p95"), or
+        no answer at all ("no_answers": requests are asked for, the generators have users waiting and nothing comes
+        back in 15 s)."""
         a = self.auto
         if requested > 0 and not (m.get("rps") or 0) > 0 and (m.get("users") or 0) > 0:
-            return True
-        return self._over(a, m.get("fail_pct"), m.get("p95_ms"))
+            return "no_answers"
+        if (m.get("fail_pct") or 0) > a["max_error_pct"]:
+            return "errors"
+        return "p95" if self._over(a, None, m.get("p95_ms")) else None
 
     @staticmethod
     def _over(a: dict, fail_pct, p95_ms) -> bool:
@@ -288,11 +313,11 @@ class Control:
                        "last_healthy_level": healthy[-1]["level"] if healthy else None}
         self._changed(f"auto:{outcome}")
 
-    def _users_at(self, level: float, target, latency_s: float = 0.0) -> float:
+    def _users_at(self, level: float, target, latency_s: float = 0.0, endpoints: dict | None = None) -> float:
         """Users at the same time that a level of the staircase needs (Little's law with the sessions of the logs): a
         session lasts its think time plus the answer time of each of its requests."""
         vivo = self.config["vivo"]
-        g, ep = self.global_mult, dict(self.endpoints)
+        g, ep = self.global_mult, dict(self.endpoints if endpoints is None else endpoints)
         if target == "global":
             g = level
         else:
@@ -328,7 +353,8 @@ class Control:
         mean = one(f"sum(rate(morfeo_response_time_seconds_sum{{{sel}}}[{WINDOW}])) / "
                    f"sum(rate(morfeo_response_time_seconds_count{{{sel}}}[{WINDOW}]))")
         users = one(f'sum(morfeo_active_threads{{run="{run}",scenario="{scenario}"}})')
-        return {"rps": rps or 0.0, "fail_pct": 100 * (fail or 0) / rps if rps else None,
+        stops = one(f'count(morfeo_stop_requested_seconds{{run="{run}",scenario="{scenario}"}})')
+        return {"stopping": bool(stops), "rps": rps or 0.0, "fail_pct": 100 * (fail or 0) / rps if rps else None,
                 "c4xx_pct": 100 * (c4xx or 0) / rps if rps else None, "p95_ms": p95 * 1000 if p95 is not None else None,
                 "mean_ms": mean * 1000 if mean is not None else None, "users": users}
 
@@ -484,6 +510,16 @@ def _level(x: float) -> str:
     return "x" + format(x, ".10g")   # x1000000, not x1e+06
 
 
+def _restored(saved: dict) -> dict:
+    """A staircase as it was saved or shown: the count of a failure and the clock of the looks start again."""
+    a = {k: v for k, v in saved.items() if k not in ("next_in_s", "failing_for_s")}
+    a.update(breach_since=None, tick_at=None)
+    a.setdefault("held_s", 0.0)
+    a.setdefault("base_latency_s", None)
+    a.setdefault("stopping", False)
+    return a
+
+
 def _latency_s(m: dict) -> float:
     """The mean answer time of the last figures (the p95 when there is no mean), in seconds."""
     ms = m.get("mean_ms") if m.get("mean_ms") is not None else m.get("p95_ms")
@@ -630,8 +666,10 @@ function renderAuto(s){const a=s.auto,card=$("autoCard");card.hidden=!a;if(!a)re
   $("autoPause").textContent=a.paused?"Resume":"Pause";
   ["autoPause","autoBack","autoApply"].forEach(id=>$(id).disabled=!a.active);
   const d=a.detail||{};let b="";
-  if(a.outcome==="break")b='<div class="banner break">The server broke at x'+fmt(a.level,2)+": "+pct(d.fail_pct)+
-    " server errors, p95 "+(d.p95_ms==null?"–":fmt(d.p95_ms,0)+" ms")+". Last healthy step: "+
+  if(a.outcome==="break")b='<div class="banner break">The server broke at x'+fmt(a.level,2)+": "+
+    (d.cause==="no_answers"?"no answers while "+fmt(d.users,0)+" users waited":
+     d.cause==="slow"?"it is slowing down, "+fmt(d.mean_ms,0)+" ms per answer ("+fmt(d.base_latency_ms,0)+" at the start)":
+     pct(d.fail_pct)+" server errors, p95 "+(d.p95_ms==null?"–":fmt(d.p95_ms,0)+" ms"))+". Last healthy step: "+
     (d.last_healthy_level==null?"none":"x"+fmt(d.last_healthy_level,2))+". The lab stops the test.</div>";
   else if(a.outcome==="generator_limit")b='<div class="banner gen">The generators are the limit: the next step (x'+
     fmt(d.next_level,2)+") needs "+fmt(d.users_needed,0)+" users at once and they have "+fmt(d.threads,0)+
