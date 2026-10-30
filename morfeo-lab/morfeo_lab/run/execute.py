@@ -92,7 +92,7 @@ def ensure_replicas(kube: Kube, ns: str, t: Target):
 def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, *, generators: int | None,
                  properties: dict[str, str], reset: bool, fresh: bool, keep_job: bool, prom: Prom | None,
                  position: str = "", jmeter_report: bool = True, baseline: dict | None = None,
-                 autostop: dict | None = None, stop_page: StopServer | None = None) -> dict:
+                 autostop: dict | None = None, stop_page: StopServer | None = None, seed_sql: str | None = None) -> dict:
     """Run one (already validated) scenario and write its results. `autostop` is the configuration of the automatic
     stop (None: off); `stop_page` the page that stops it by hand while it runs."""
     kube = Kube(lab)
@@ -122,8 +122,8 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
         restart_app(lab, t)
     else:
         ensure_replicas(kube, ns_app, t)
-    if reset:
-        reset_data(lab, t)
+    if reset or seed_sql:
+        reset_data(lab, t, seed_sql, reset=reset)
     readers = st.get("readers") or {f: "app" for f in t.data["logs"]["files"]}
     pods_before = {p["name"]: p for p in app_pods(kube, ns_app)}
     offsets = log_offsets(kube, ns_app, readers, list(pods_before))

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import dashboard as grafana_dashboard
-from . import killswitch, state
+from . import killswitch, state, stresscontrol
 from .console import dim, hint, info, kv, ok, step, table, task, warn
 from .errors import LabError
 from .images import AGENTS_DIR, GENERATOR_DIR, Images, agents_image, generator_image
@@ -96,9 +96,11 @@ def up(lab: dict):
     if c["provider"] == "kind":
         if kube.cluster_exists():
             ok(f"Cluster '{kube.cluster}' is running")
-            if not killswitch.mapped(out(["docker", "port", f"{kube.cluster}-control-plane"], check=False)):
-                warn(f"This cluster was created before the emergency button as it is now: its page is not published "
-                     f"on localhost:{c['ports']['kill']} only. Recreate the lab to get it ({cmd_name()} down --destroy, then "
+            published = out(["docker", "port", f"{kube.cluster}-control-plane"], check=False)
+            if not (killswitch.mapped(published) and stresscontrol.mapped(published)):
+                warn(f"This cluster was created before the emergency button and the stress control panel as they "
+                     f"are now: their pages are not published on localhost:{c['ports']['kill']} and "
+                     f"{c['ports']['control']} only. Recreate the lab to get it ({cmd_name()} down --destroy, then "
                      f"{cmd_name()} up); meanwhile {cmd_name()} kill does the same from a terminal.")
         else:
             _create_kind(kube, c)
@@ -122,6 +124,13 @@ def up(lab: dict):
     step("Emergency button")
     with task("Installing the button that kills JMeter", done="Emergency button installed"):
         ready = killswitch.deploy(lab, kube, images.ref(generator_image(lab)))
+    with task("Installing the control panel of stress tests", done="Stress control panel installed"):
+        panel_ready = stresscontrol.deploy(lab, kube, images.ref(generator_image(lab)))
+    if panel_ready:
+        ok(f"Stress control panel ready  {dim(stresscontrol.panel_url(lab))}")
+    else:
+        warn(f"The stress control panel is not ready: kubectl -n {lab['namespaces']['monitoring']} describe "
+             "deployment/stress-control. Stress tests need it; the rest of the lab works without it.")
     if ready:
         ok(f"Emergency button ready  {dim(killswitch.kill_url(lab))}")
     else:
@@ -167,6 +176,7 @@ def access(lab: dict, kube: Kube, app: bool = False):
         if mon["enabled"]:
             kv("Prometheus", f"http://localhost:{p['prometheus']}")
         kv("Kill JMeter", f"{killswitch.kill_url(lab)}   (emergency: kills the load at once, results lost)")
+        kv("Stress panel", f"{stresscontrol.panel_url(lab)}   (sliders of a running morfeo-lab stress)")
         if app:
             kv("Application", f"http://localhost:{p['app']}")
     else:
@@ -277,6 +287,8 @@ def dashboard(lab: dict):
             forward(stack, mon_ns, "svc/prometheus", 9090, p["prometheus"], "Prometheus")
         if out(kube.k("get", "svc", "killswitch", "-n", mon_ns, "--ignore-not-found"), check=False):
             forward(stack, mon_ns, "svc/killswitch", 8080, p["kill"], "Kill JMeter")
+        if out(kube.k("get", "svc", "stress-control", "-n", mon_ns, "--ignore-not-found"), check=False):
+            forward(stack, mon_ns, "svc/stress-control", 8080, p["control"], "Stress panel")
         if st.get("port") and out(kube.k("get", "svc", "app", "-n", app_ns, "--ignore-not-found"), check=False):
             forward(stack, app_ns, "svc/app", st["port"], p["app"], "Application")
         info(dim("Press Ctrl+C to close"))

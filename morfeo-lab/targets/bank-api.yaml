@@ -68,6 +68,16 @@ dependencies:
       - ${BANK_API_RESET_SQL}
       - apps/reset.sql
       - ../backend-java/db/reset.sql
+    # Stress tests (`morfeo-lab stress`): the accounts of the plan, added after the reset. The pool for the sessions
+    # (its size comes from the clients per hour of the logs) and a few accounts with balance to spare for the users
+    # that only call one endpoint, so that a withdrawal is a withdrawal and not "insufficient funds".
+    stress_seed_sql: |
+      INSERT INTO cuentas (id, saldo)
+      SELECT '{pool_prefix}_p' || lpad(g::text, {pool_width}, '0'), round((50 + random() * 950)::numeric, 2)
+      FROM generate_series(1, {pool}) AS g ON CONFLICT (id) DO NOTHING;
+      INSERT INTO cuentas (id, saldo)
+      SELECT '{rich_prefix}_p' || lpad(g::text, {rich_width}, '0'), 1000000000
+      FROM generate_series(1, {rich}) AS g ON CONFLICT (id) DO NOTHING;
     resources:
       requests: { cpu: 500m, memory: 512Mi }
       limits:   { cpu: "1", memory: 1Gi }

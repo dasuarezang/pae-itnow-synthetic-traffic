@@ -13,6 +13,7 @@ from ..config import Target
 from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
+from .. import stresscontrol
 from ..killswitch import Killed, clear_marker, killed
 from ..images import Images
 from ..kube import Kube
@@ -122,8 +123,10 @@ def baseline_for(lab: dict, ref: str, name: str) -> dict | None:
 
 def run(lab: dict, refs: list[str], *, target: str | None, generators: int | None, tag: str | None, reset: bool,
         fresh: bool, keep_job: bool, open_page: bool, baseline: str | None, jmeter_report: bool,
-        properties: dict[str, str], autostop: bool = True) -> int:
+        properties: dict[str, str], autostop: bool = True, stress: dict | None = None) -> int:
+    """`stress`: a stress test regulated live (see `stress`): the plan's live section and the starting multipliers."""
     kube, t = prepare(lab, target)
+    seed = stresscontrol.seed_sql(t.postgres, stress["vivo"], t.name) if stress else None
     files = expand_scenarios(refs)
     # validate everything BEFORE touching the cluster: fail fast
     scenarios: list[tuple[Scenario, dict | None]] = []
@@ -172,10 +175,19 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
             warn("Prometheus is not responding: the server metrics will not be recorded for this run")
         for i, (s, base) in enumerate(scenarios):
             try:
+                if stress:
+                    count, _ = choose_generators(s, lab["generators"], generators)
+                    threads = stress["vivo"].get("_threads")
+                    stresscontrol.configure(lab, kube, vivo=stress["vivo"], run_id=run_id, scenario=s.slug,
+                                            mode=stress["mode"], global_mult=stress["global"],
+                                            endpoints=stress["endpoints"], threads=count * threads if threads else None)
+                    ok(f"Stress control panel: {stresscontrol.panel_url(lab)}   "
+                       f"{dim('(sliders: x1 is the normal traffic of the logs)')}")
                 sm = run_scenario(lab, t, s, run_dir, run_id, generators=generators, properties=properties,
                                   reset=reset, fresh=fresh, keep_job=keep_job, prom=prom,
                                   position=f"{i + 1}/{n} · " if n > 1 else "", baseline=base,
-                                  jmeter_report=jmeter_report, autostop=auto_cfg, stop_page=stop_page)
+                                  jmeter_report=jmeter_report, autostop=auto_cfg, stop_page=stop_page,
+                                  seed_sql=seed)
                 summaries.append(sm)
                 # a stop by hand ends the run; an automatic stop or the time limit end only their scenario
                 if (sm.get("stop") or {}).get("by") in BY_HAND and i < n - 1:
@@ -200,6 +212,9 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                 error(f"Run aborted during {s.path.name}: the remaining scenarios are skipped")
                 summaries.append(_error_summary(run_dir, run_id, s.path, "Aborted with Ctrl+C", s.slug))
                 break
+            finally:
+                if stress:
+                    _end_stress(lab, kube, run_dir / s.slug)
     report.write_run_index(run_dir / "index.html", run_id, t.name, summaries)
     report.write_history(lab["_results_dir"])
     print_run_summary(run_id, run_dir, summaries, open_page)
@@ -230,6 +245,36 @@ def stop_running(lab: dict, reason: str | None = None) -> int:
     hint("The generators finish the requests in progress and stop; the terminal that runs the test collects and "
          "analyses the results as usual")
     return 0
+
+
+def _end_stress(lab: dict, kube: Kube, folder: Path):
+    """The moves of the sliders go with the results; the panel goes back to no load."""
+    st = stresscontrol.status(lab, kube)
+    stresscontrol.idle(lab, kube)
+    if st and st.get("configured"):
+        folder.mkdir(parents=True, exist_ok=True)
+        keep = {k: st.get(k) for k in ("run", "scenario", "mode", "x1", "changes", "global", "endpoints")}
+        (folder / "stress.json").write_text(json.dumps(keep, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, tag: str | None,
+           endpoint: str | None, keep_job: bool, open_page: bool, jmeter_report: bool, properties: dict[str, str],
+           autostop: bool) -> int:
+    """`morfeo-lab stress`: a plan of `morfeo jmeter --mode live`, with the load set live on the control panel.
+    Without `endpoint`, it starts at x1 of the normal traffic of the logs (every endpoint, with the share of the logs);
+    with it, at x1 of that endpoint alone. From there the sliders of the panel set the load."""
+    files = expand_scenarios([plan])
+    if len(files) != 1:
+        raise LabError("morfeo-lab stress runs one plan at a time")
+    vivo = stresscontrol.live_section(files[0])
+    if endpoint:
+        mode, global_mult, endpoints = "endpoint", 0.0, {stresscontrol.endpoint_index(vivo, endpoint): 1.0}
+    else:
+        mode, global_mult, endpoints = "manual", 1.0, {}
+    props = {**properties, "control_url": stresscontrol.control_url(lab)}
+    return run(lab, [str(files[0])], target=target, generators=generators, tag=tag or "stress", reset=True, fresh=False,
+               keep_job=keep_job, open_page=open_page, baseline=None, jmeter_report=jmeter_report, properties=props,
+               autostop=autostop, stress={"vivo": vivo, "mode": mode, "global": global_mult, "endpoints": endpoints})
 
 
 def new_run_dir(lab: dict, tag: str | None) -> tuple[str, Path]:
