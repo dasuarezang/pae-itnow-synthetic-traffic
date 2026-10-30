@@ -1,0 +1,220 @@
+"""Stress tests regulated live: the control panel in the cluster, what the lab prepares and how Grafana shows it."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+from morfeo_lab import config, dashboard, kube, stresscontrol
+from morfeo_lab.errors import LabError
+
+LAB = config.load_lab()
+NS = LAB["namespaces"]
+
+_spec = importlib.util.spec_from_file_location("stresscontrol_script", stresscontrol.SCRIPT)
+script = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(script)
+
+VIVO = {
+    "version": 1, "horas": [9, 10, 11], "sesiones_h_x1": 36.0, "sesiones_s": 0.01, "rps_x1": 0.035,
+    "peticiones_sesion": 3.5, "sesion_s": 60.0, "clientes": 40, "pool": 40000, "pool_ancho": 5, "ricos": 1000,
+    "rico_ancho": 4,
+    "dedicadas": [
+        {"estado": 0, "nombre": "GET /api/saldo/{id}", "rps_x1": 0.02, "sesiones_s": 0.0067, "pasos": 3, "sesion_s": 40.0},
+        {"estado": 1, "nombre": "POST /api/retirada", "rps_x1": 0.015, "sesiones_s": 0.005, "pasos": 3, "sesion_s": 50.0},
+    ],
+}
+
+
+def configured(**over) -> "script.Control":
+    c = script.Control(None, clock=lambda: 1000.0)
+    c.configure({"vivo": VIVO, "run": "r1", "scenario": "stress", "mode": "manual", "global": 1.0, "endpoints": {},
+                 "threads": 1000, **over})
+    return c
+
+
+class Control(unittest.TestCase):
+    def test_the_lab_starts_and_ends_a_test(self):
+        c = configured()
+        self.assertEqual(c.state()["global"], 1.0)
+        v = c.state()["version"]
+        c.idle()
+        st = c.state()
+        self.assertEqual((st["running"], st["global"], st["endpoints"]), (False, 0.0, {}))
+        self.assertGreater(st["version"], v)   # the generators see the change and stop arriving
+        with self.assertRaises(ValueError):
+            c.set({"global": 2})               # no test: nothing to move
+        with self.assertRaises(ValueError):
+            script.Control(None).configure({"vivo": {}})   # not a live plan
+
+    def test_the_sliders_and_their_limits(self):
+        c = configured()
+        st = c.set({"global": 5, "endpoints": {"1": 20}})
+        self.assertEqual((st["global"], st["endpoints"]["1"]), (5.0, 20.0))
+        for bad in ({"global": -1}, {"global": "nan"}, {"endpoints": {"7": 1}}):
+            with self.assertRaises(ValueError):
+                c.set(bad)
+        self.assertEqual(c.set({"global": 1e12})["global"], script.MAX_MULTIPLIER)
+        self.assertEqual([ch["by"] for ch in c.changes], ["lab", "panel", "panel"])   # kept with the results
+
+    def test_what_the_panel_shows_follows_the_logs(self):
+        c = configured()
+        c.set({"global": 10, "endpoints": {"1": 100}})
+        st = c.status()
+        rows = {r["name"]: r for r in st["endpoints"]}
+        # the share of the logs at x10, plus x100 of the normal traffic of the forced endpoint
+        self.assertAlmostEqual(rows["GET /api/saldo/{id}"]["requested_rps"], 0.02 * 10)
+        self.assertAlmostEqual(rows["POST /api/retirada"]["requested_rps"], 0.015 * (10 + 100))
+        self.assertEqual(st["accounts"], {"active": 400, "pool": 40000, "reused": False})   # 40 clients/h x 10
+        # users = sessions/s x session length, for the sessions and for each kind of dedicated user (Little)
+        self.assertAlmostEqual(st["requested_users"], 0.01 * 10 * 60 + 0.005 * 100 * 50)
+        self.assertFalse(st["generator_limit"])
+        c.set({"global": 2000})
+        st = c.status()
+        self.assertTrue(st["accounts"]["reused"])          # 80000 active clients, 40000 accounts
+        self.assertTrue(st["generator_limit"])             # 1200 users requested, 1000 threads
+
+    def test_grafana_gets_the_multipliers(self):
+        c = configured()
+        c.set({"endpoints": {"1": 3}})
+        m = c.metrics()
+        self.assertIn('morfeo_stress_multiplier{run="r1",scenario="stress",endpoint="(sessions)"} 1.0', m)
+        self.assertIn('endpoint="POST /api/retirada"} 3.0', m)
+        c.idle()
+        self.assertNotIn("morfeo_stress_multiplier{", c.metrics())
+
+
+class Panel(unittest.TestCase):
+    def setUp(self):
+        handler = type("H", (script.Handler,), {"control": configured(), "log_message": lambda *a: None})
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def call(self, path, body=None, headers=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": "application/json",
+                                                                          **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def test_the_generators_read_the_state_and_the_page_loads(self):
+        code, body = self.call("/state")
+        self.assertEqual((code, json.loads(body)["global"]), (200, 1.0))
+        code, body = self.call("/")
+        self.assertIn("Stress control", body)
+        self.assertIn("/api/set", body)
+
+    def test_only_the_panel_itself_moves_the_sliders(self):
+        self.assertEqual(self.call("/api/set", {"global": 9}, {"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.call("/api/set", {"global": 9}, {"Sec-Fetch-Site": "same-site"})[0], 403)
+        code, body = self.call("/api/set", {"global": 9}, {"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual((code, json.loads(body)["global"]), (200, 9.0))
+        self.assertEqual(self.call("/api/set", {"global": -3})[0], 400)
+
+
+class Lab(unittest.TestCase):
+    def test_the_accounts_come_from_the_template_of_the_application(self):
+        t = config.load_target("bank-api", check_files=False)
+        sql = stresscontrol.seed_sql(t.postgres, VIVO, t.name)
+        self.assertIn("generate_series(1, 40000)", sql)
+        self.assertIn("lpad(g::text, 5, '0')", sql)              # the width the plan uses for the ids
+        self.assertIn("'mjrich_p'", sql)
+        self.assertIn("generate_series(1, 1000)", sql)
+        with self.assertRaises(LabError):
+            stresscontrol.seed_sql({}, VIVO, "other")            # an application without a template says so
+        with self.assertRaises(LabError):
+            stresscontrol.seed_sql({"stress_seed_sql": "INSERT {nope}"}, VIVO, "other")
+
+    def test_endpoint_by_name_or_a_unique_part_of_it(self):
+        self.assertEqual(stresscontrol.endpoint_index(VIVO, "POST /api/retirada"), 1)
+        self.assertEqual(stresscontrol.endpoint_index(VIVO, "retirada"), 1)
+        self.assertEqual(stresscontrol.endpoint_index(VIVO, "get  /api/SALDO/{id}"), 0)
+        with self.assertRaises(LabError):
+            stresscontrol.endpoint_index(VIVO, "/api/")           # ambiguous
+        with self.assertRaises(LabError):
+            stresscontrol.endpoint_index(VIVO, "transfer")
+
+    def test_the_live_section_is_read_from_the_plan(self):
+        model = json.dumps({"estados": [], "vivo": VIVO})
+        jmx = ("<jmeterTestPlan><hashTree><TestPlan><elementProp name='TestPlan.user_defined_variables'>"
+               "<collectionProp name='Arguments.arguments'><elementProp name='morfeo_modelo' elementType='Argument'>"
+               f"<stringProp name='Argument.value'>{model}</stringProp></elementProp></collectionProp></elementProp>"
+               "</TestPlan><hashTree><ThreadGroup><intProp name='ThreadGroup.num_threads'>700</intProp></ThreadGroup>"
+               "</hashTree></hashTree></jmeterTestPlan>")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "live.jmx"
+            p.write_text(jmx, encoding="utf-8")
+            vivo = stresscontrol.live_section(p)
+            self.assertEqual((vivo["pool"], vivo["_threads"]), (40000, 700))
+            p.write_text(jmx.replace(model, json.dumps({"estados": []})), encoding="utf-8")
+            with self.assertRaises(LabError) as cm:
+                stresscontrol.live_section(p)
+            self.assertIn("--mode live", str(cm.exception))
+
+    def test_the_panel_lives_apart_and_only_this_machine_reaches_it(self):
+        cm, rest = stresscontrol.manifests(LAB, kube.Kube(LAB), "gen:1")
+        self.assertIn("class Control", json.loads(cm)["data"]["stresscontrol.py"])
+        docs = {d["kind"]: d for d in yaml.safe_load_all(rest) if d}
+        self.assertEqual(docs["Deployment"]["metadata"]["namespace"], NS["monitoring"])
+        spec = docs["Deployment"]["spec"]["template"]["spec"]
+        self.assertFalse(spec["automountServiceAccountToken"])      # it needs no Kubernetes permissions
+        env = {e["name"]: e["value"] for e in spec["containers"][0]["env"]}
+        self.assertIn(f"prometheus.{NS['monitoring']}", env["PROMETHEUS_URL"])
+        self.assertEqual(docs["Service"]["spec"]["ports"][0]["nodePort"], stresscontrol.NODE_PORT)
+        kind = yaml.safe_load(kube.render("kind/cluster.yaml.j2", cluster=LAB["cluster"]))
+        ports = {m["containerPort"]: m for m in kind["nodes"][0]["extraPortMappings"]}
+        self.assertEqual((ports[stresscontrol.NODE_PORT]["hostPort"], ports[stresscontrol.NODE_PORT]["listenAddress"]),
+                         (LAB["cluster"]["ports"]["control"], "127.0.0.1"))
+        self.assertTrue(stresscontrol.mapped("30073/tcp -> 127.0.0.1:7073\n"))
+        self.assertFalse(stresscontrol.mapped("30073/tcp -> 0.0.0.0:7073\n"))
+        self.assertTrue(stresscontrol.control_url(LAB).startswith("http://stress-control."))
+
+    def test_stress_starts_at_the_normal_traffic_or_at_one_endpoint(self):
+        from morfeo_lab import run as run_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "live.jmx"
+            plan.write_text("<x/>", encoding="utf-8")
+            with mock.patch.object(run_mod.stresscontrol, "live_section", return_value=VIVO), \
+                    mock.patch.object(run_mod, "run", return_value=0) as run:
+                kw = {"target": None, "generators": None, "tag": None, "keep_job": False, "open_page": False,
+                      "jmeter_report": False, "properties": {}, "autostop": False}
+                run_mod.stress(LAB, str(plan), endpoint=None, **kw)
+                st = run.call_args.kwargs["stress"]
+                self.assertEqual((st["mode"], st["global"], st["endpoints"]), ("manual", 1.0, {}))
+                self.assertEqual(run.call_args.kwargs["properties"]["control_url"], stresscontrol.control_url(LAB))
+                run_mod.stress(LAB, str(plan), endpoint="retirada", **kw)
+                st = run.call_args.kwargs["stress"]
+                self.assertEqual((st["mode"], st["global"], st["endpoints"]), ("endpoint", 0.0, {1: 1.0}))
+
+
+class Grafana(unittest.TestCase):
+    def test_three_buttons_and_the_multipliers(self):
+        files = dashboard.render_all(LAB)
+        for d in (json.loads(files["load-tests.json"]), json.loads(files["injected-load.json"])):
+            html = next(p for p in d["panels"] if p["type"] == "text")["options"]["content"]
+            stress_at = html.index(f"localhost:{LAB['cluster']['ports']['control']}/")
+            self.assertLess(stress_at, html.index("Stop the test"))
+            self.assertIn(dashboard.STRESS_COLOR, html[:html.index("Stop the test")])
+            self.assertIn("Stress control", {link["title"] for link in d["links"]})
+        jm = json.loads(files["injected-load.json"])
+        exprs = [t["expr"] for p in jm["panels"] for t in p.get("targets", [])]
+        self.assertTrue(any("morfeo_stress_multiplier" in e for e in exprs))
+
+
+if __name__ == "__main__":
+    unittest.main()
