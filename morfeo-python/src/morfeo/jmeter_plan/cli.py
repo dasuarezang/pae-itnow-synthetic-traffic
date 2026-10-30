@@ -18,6 +18,7 @@ from morfeo.jmeter_plan.plan import (
     Options,
     convert,
     format_hours,
+    live,
     format_table,
     load_user_pool,
     parse_hours,
@@ -36,7 +37,24 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         default=None,
         help="requests.csv de morfeo analyze: los usuarios del plan son los de los logs, con su frecuencia (sin él, un pool inventado)",
     )
-    p.add_argument("--mode", choices=("curve", "steps"), default="curve", help="curva por hora o escalera de carga (curve)")
+    p.add_argument(
+        "--mode",
+        choices=("curve", "steps", "live"),
+        default="curve",
+        help="curva por hora, escalera de carga o carga regulada en vivo desde el panel del lab (curve)",
+    )
+    p.add_argument(
+        "--duration",
+        type=int,
+        default=live.DEFAULT_LIVE_SECONDS,
+        help=f"--mode live: segundos que dura como mucho la prueba ({live.DEFAULT_LIVE_SECONDS})",
+    )
+    p.add_argument(
+        "--rich-pool",
+        type=int,
+        default=live.DEFAULT_RICH_POOL,
+        help=f"--mode live: cuentas con saldo de sobra para los usuarios dedicados ({live.DEFAULT_RICH_POOL})",
+    )
     p.add_argument("--slot-seconds", type=int, default=60, help="segundos de prueba por cada hora de la curva (60)")
     p.add_argument("--factor", type=float, default=1.0, help="multiplica la intensidad, sesiones por hora (1.0)")
     p.add_argument("--hours", default=None, help="horas de la curva, p. ej. 8-20 o 8,9,10 (todas)")
@@ -44,7 +62,9 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--steps", default="1,2,5,10", help="multiplicadores de la escalera (1,2,5,10)")
     p.add_argument("--step-seconds", type=int, default=300, help="segundos por escalón (300)")
     p.add_argument("--tail-seconds", type=int, default=None, help="margen tras la ventana para acabar sesiones (automático)")
-    p.add_argument("--max-threads", type=int, default=500, help="tope de hilos por grupo (500)")
+    p.add_argument(
+        "--max-threads", type=int, default=None, help=f"tope de hilos por grupo (500; {live.DEFAULT_LIVE_THREADS} por generador en live)"
+    )
     p.add_argument(
         "--thread-factor", type=float, default=2.0, help="hilos por cada sesión simultánea de la ley de Little, más uno (2.0)"
     )
@@ -56,7 +76,10 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         help=f"segundos que se suman por petición a la sesión para calcular los hilos ({DEFAULT_LATENCY_MARGIN_STEPS_S:g} en steps, 0 en curve)",
     )
     p.add_argument(
-        "--pool-size", type=int, default=200, help=f"usuarios del pool que se crean en el setUp: los más activos de --requests o inventados (200, máximo {MAX_POOL_IDS})"
+        "--pool-size",
+        type=int,
+        default=None,
+        help=f"usuarios del pool que se crean en el setUp: los más activos de --requests o inventados (200, máximo {MAX_POOL_IDS}); en live, cuentas que da de alta el lab (los clientes por hora de los logs x {live.POOL_MULTIPLIER})",
     )
     p.add_argument(
         "--pool-only",
@@ -100,7 +123,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def options_from_args(args: argparse.Namespace) -> Options:
-    for name in ("slot_seconds", "step_seconds", "max_threads", "pool_size"):
+    live_mode = args.mode == "live"
+    if args.max_threads is None:
+        args.max_threads = live.DEFAULT_LIVE_THREADS if live_mode else 500
+    explicit_pool = args.pool_size is not None
+    if args.pool_size is None:
+        args.pool_size = 200
+    for name in ("slot_seconds", "step_seconds", "max_threads", "pool_size", "duration"):
         if getattr(args, name) < 1:
             raise ValueError(f"--{name.replace('_', '-')} tiene que ser al menos 1")
     checks = (
@@ -112,6 +141,8 @@ def options_from_args(args: argparse.Namespace) -> Options:
          "--latency-margin no puede ser negativo"),
         (args.base_rate is not None and not (math.isfinite(args.base_rate) and args.base_rate > 0), "--base-rate tiene que ser positivo"),
         (not args.id_field.strip(), "--id-field no puede estar vacío"),
+        (args.rich_pool < 0, "--rich-pool no puede ser negativo"),
+        (live_mode and args.pool_only, "--pool-only no tiene sentido con --mode live: el lab da de alta las cuentas"),
         (args.spend_known is not None and not (0.0 <= args.spend_known <= 1.0), "--spend-known tiene que estar entre 0 y 1"),
     )
     for failed, message in checks:
@@ -137,7 +168,8 @@ def options_from_args(args: argparse.Namespace) -> Options:
         max_threads=args.max_threads,
         thread_factor=args.thread_factor,
         latency_margin=args.latency_margin,
-        pool_size=min(args.pool_size, MAX_POOL_IDS) if args.requests else args.pool_size,
+        pool_size=(args.pool_size if explicit_pool else 0) if live_mode
+        else min(args.pool_size, MAX_POOL_IDS) if args.requests else args.pool_size,
         pool_only=args.pool_only,
         create_endpoint=args.create_endpoint,
         id_field=args.id_field.strip(),
@@ -148,6 +180,9 @@ def options_from_args(args: argparse.Namespace) -> Options:
         balance_aware=not args.no_balance,
         spend_known=args.spend_known,
         spend_fraction=spend_fraction,
+        live_seconds=args.duration,
+        rich_pool=args.rich_pool,
+        requests_csv=args.requests if live_mode else None,
     )
 
 
@@ -187,6 +222,17 @@ def build_plan_file(
         print("Ejecútalo antes de empezar a guardar trafico.json, y luego el plan de tráfico con -Jcreate_pool=false.")
         return 0
     print(f"Estados con petición ({len(plan.states)}): " + ", ".join(plan.states))
+    if "vivo" in plan.model:
+        v = plan.model["vivo"]
+        print(f"Tráfico normal (x1): {v['sesiones_h_x1']:.1f} sesiones/h, {v['rps_x1']:.4f} req/s, horas {format_hours(v['horas'])}.")
+        for d in v["dedicadas"]:
+            print(f"  {d['nombre']:<34} x1 = {d['rps_x1']:.4f} req/s")
+        print(f"Clientes en x1: {v['clientes']} por hora (de {v['clientes_de']}); con xm, {v['clientes']} x m cuentas activas.")
+        print(f"Cuentas: {v['pool']} del pool ({DEFAULT_POOL_PREFIX}_p...) y {v['ricos']} con saldo de sobra "
+              f"({live.DEFAULT_RICH_PREFIX}_p...); las da de alta el lab.")
+        print(f"Plan escrito en {out}: {opts.max_threads} hilos por generador, hasta {opts.live_seconds} s.")
+        print("Ejecútalo con: morfeo-lab stress " + str(out))
+        return 0
     if plan.skipped_hours:
         print(f"Horas sin sesiones en el perfil, no ocupan tiempo en la prueba: {format_hours(plan.skipped_hours)}")
     print(format_table(plan.groups))
