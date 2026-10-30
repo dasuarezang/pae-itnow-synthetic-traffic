@@ -25,11 +25,14 @@ restarts during a test, the load and the history go on where they were.
 
 The automatic staircase (`morfeo-lab stress --auto`) runs here too, so it goes on without the terminal: it starts at
 `start`, adds `step` (in x1 units) every `hold_s` seconds to the global multiplier or to one endpoint, and every 2 s
-looks at the last 15 s in Prometheus. The server breaks when more than `max_error_pct` % of the requests are server
-errors, or the p95 is above `max_p95_ms`, for 10 s in a row. Before each new step the autopilot works out the users
-that step needs at the same time (sessions per second x how long a session of the logs lasts, Little's law): if they
-do not fit in the threads of the generators, the generators would be the limit, not the server, and the staircase
-stops before it. Either way the lab stops the test. Moving a slider hands the load over to the person.
+looks at the last 15 s in Prometheus. The first step starts with the first requests that arrive, and a step only
+counts the seconds with figures: without them (the generators still starting, Prometheus down) the staircase waits,
+it never climbs blind. The server breaks when more than `max_error_pct` % of the requests are server errors, the p95
+is above `max_p95_ms`, or no answer comes back while the generators are sending, for 10 s in a row. Before each new
+step the autopilot works out the users that step needs at the same time (Little's law: sessions per second x how long
+a session lasts, the think time of the logs plus the measured answer time of its requests): if they do not fit in 90 %
+of the threads of the generators, the generators would be the limit, not the server, and the staircase stops before
+it. Either way the lab stops the test. Moving a slider hands the load over to the person.
 """
 from __future__ import annotations
 
@@ -47,6 +50,7 @@ MAX_MULTIPLIER = 1_000_000
 BREAK_FOR_S = 10          # the server must fail for this long in a row
 WINDOW = "15s"            # what the autopilot looks at
 FAILURES = 'result=~"server_5xx|network|assertion"'
+THREADS_SHARE = 0.9       # the users a step needs must fit in this share of the threads of the generators
 
 
 class Control:
@@ -101,8 +105,11 @@ class Control:
             self.running = True
             self.changes = list(cfg.get("changes") or [])   # the lab restoring a panel that lost its state
             self.auto = None
-            if cfg.get("auto_state"):                       # ... with its staircase
-                self.auto = cfg["auto_state"]
+            if cfg.get("auto_state"):                       # ... with its staircase (as /api/status showed it)
+                a = {k: v for k, v in cfg["auto_state"].items() if k not in ("next_in_s", "failing_for_s")}
+                a.update(breach_since=None, tick_at=None)       # the count of a failure starts again
+                a.setdefault("held_s", 0.0)
+                self.auto = a
             elif cfg.get("auto"):
                 self.auto = self._new_auto(cfg["auto"], len(vivo["dedicadas"]))
                 self._apply(self.auto["level"])
@@ -116,10 +123,20 @@ class Control:
         start, step, hold = _mult(a.get("start", 1.0)), _mult(a.get("step", 0.5)), float(a.get("hold_s", 60))
         if step <= 0 or not 5 <= hold <= 3600:
             raise ValueError("the step must be more than 0 and the hold between 5 and 3600 s")
-        return {"target": target, "start": start, "step": step, "hold_s": hold,
-                "max_error_pct": float(a.get("max_error_pct", 5.0)), "max_p95_ms": a.get("max_p95_ms"),
-                "active": True, "paused": False, "level": start, "step_started": self.clock(), "steps": [],
-                "outcome": None, "detail": None, "breach_since": None, "last": None}
+        max_error = float(a.get("max_error_pct", 5.0))
+        p95 = a.get("max_p95_ms")
+        if not 0 <= max_error < 100 or (p95 is not None and not float(p95) > 0):
+            raise ValueError("the error limit must be from 0 to less than 100 % and the p95 limit more than 0 ms")
+        threads = (self.config or {}).get("threads")
+        needed = self._users_at(start, target)
+        if threads and needed > THREADS_SHARE * threads:
+            raise ValueError(f"the first step, x{start:g}, already needs {needed:,.0f} users at once and the generators "
+                             f"have {threads:,} threads: start lower or use more generators")
+        # step_started stays empty until the first requests arrive; held_s counts the seconds with figures
+        return {"target": target, "start": start, "step": step, "hold_s": hold, "max_error_pct": max_error,
+                "max_p95_ms": None if p95 is None else float(p95), "active": True, "paused": False, "level": start,
+                "step_started": None, "held_s": 0.0, "tick_at": None, "steps": [], "outcome": None, "detail": None,
+                "breach_since": None, "last": None}
 
     def _apply(self, level: float):
         if self.auto["target"] == "global":
@@ -131,6 +148,8 @@ class Control:
         with self.lock:
             self.running = False
             self.global_mult, self.endpoints = 0.0, {}
+            if self.auto:
+                self.auto["active"] = False   # the test ended: a look of the autopilot under way changes nothing
             self._changed("lab")
             return self._state()
 
@@ -164,10 +183,12 @@ class Control:
             if action == "pause":
                 a["paused"] = True
             elif action == "resume":
-                a["paused"], a["step_started"] = False, self.clock()
+                a["paused"] = False
             elif action == "back":
                 a["level"] = max(a["start"], a["level"] - a["step"])
-                a["step_started"] = self.clock()
+                a["held_s"] = 0.0
+                if a["step_started"] is not None:
+                    a["step_started"] = self.clock()
                 self._apply(a["level"])
             elif action == "set":
                 if "step" in body:
@@ -196,37 +217,60 @@ class Control:
         now = self.clock()
         with self.lock:
             a = self.auto
-            if not a or not a["active"] or a["outcome"]:
+            if not self.running or not a or not a["active"] or a["outcome"]:
                 return a and a["outcome"]
             requested = self._requested_rps()
+            last_tick, a["tick_at"] = a.get("tick_at"), now
             a["last"] = {**m, "requested_rps": requested, "t": round(now, 3)}
-            p95_limit = a.get("max_p95_ms")
-            failing = ((m.get("fail_pct") or 0) > a["max_error_pct"]
-                       or (p95_limit is not None and (m.get("p95_ms") or 0) > float(p95_limit)))
-            if failing:
-                a["breach_since"] = a["breach_since"] or now
+            if not m:
+                return None   # no figures (Prometheus does not answer): wait, do not climb blind
+            if a["step_started"] is None:
+                if not (m.get("rps") or 0) > 0:
+                    return None   # the generators have not sent anything yet: the first step starts with the traffic
+                a["step_started"], a["held_s"] = now, 0.0
+                self._changed("auto:start")
+                return None
+            if self._breach(m, requested):
+                a["breach_since"] = a.get("breach_since") or now
                 if now - a["breach_since"] >= BREAK_FOR_S:
                     self._finish("break", m, requested, now)
                     return "break"
             else:
                 a["breach_since"] = None
-            if a["paused"] or now - a["step_started"] < a["hold_s"]:
+            if a["paused"]:
+                return None
+            a["held_s"] = a.get("held_s", 0.0) + (now - last_tick if last_tick is not None else 0.0)
+            if a["held_s"] < a["hold_s"]:
                 return None
             self._close_step(m, requested, now)
             threads = cfg.get("threads")
             following = round(a["level"] + a["step"], 6)
-            needed = self._users_at(following)
-            if threads and needed > threads:
+            needed = self._users_at(following, a["target"], _latency_s(m))
+            if threads and needed > THREADS_SHARE * threads:
                 # the next step needs more users at once than the generators have threads: from there on the
                 # generators, not the server, would set the limit (the requests would just not be sent)
                 self._finish("generator_limit", {**m, "next_level": following, "users_needed": needed,
                                                  "threads": threads}, requested, now)
                 return "generator_limit"
             a["level"] = following
-            a["step_started"] = now
+            a["step_started"], a["held_s"] = now, 0.0
             self._apply(a["level"])
             self._changed("auto")
             return None
+
+    def _breach(self, m: dict, requested: float) -> bool:
+        """Too many server errors, a p95 above the objective, or a server that does not answer at all: requests are
+        asked for, the generators have users waiting and nothing comes back in 15 s."""
+        a = self.auto
+        if requested > 0 and not (m.get("rps") or 0) > 0 and (m.get("users") or 0) > 0:
+            return True
+        return self._over(a, m.get("fail_pct"), m.get("p95_ms"))
+
+    @staticmethod
+    def _over(a: dict, fail_pct, p95_ms) -> bool:
+        p95_limit = a.get("max_p95_ms")
+        return ((fail_pct or 0) > a["max_error_pct"]
+                or (p95_limit is not None and (p95_ms or 0) > float(p95_limit)))
 
     def _close_step(self, m: dict, requested: float, now: float):
         a = self.auto
@@ -236,22 +280,27 @@ class Control:
 
     def _finish(self, outcome: str, m: dict, requested: float, now: float):
         a = self.auto
-        healthy = [s for s in a["steps"] if (s.get("fail_pct") or 0) <= a["max_error_pct"]]
+        # a healthy step had answers, and met both criteria of the break
+        healthy = [s for s in a["steps"] if (s.get("rps") or 0) > 0 and s.get("fail_pct") is not None
+                   and not self._over(a, s["fail_pct"], s.get("p95_ms"))]
         a["outcome"], a["active"] = outcome, False
         a["detail"] = {"at": round(now, 3), "level": a["level"], "requested_rps": requested, **m,
                        "last_healthy_level": healthy[-1]["level"] if healthy else None}
         self._changed(f"auto:{outcome}")
 
-    def _users_at(self, level: float) -> float:
-        """Users at the same time that a level of the staircase needs (Little's law with the sessions of the logs)."""
+    def _users_at(self, level: float, target, latency_s: float = 0.0) -> float:
+        """Users at the same time that a level of the staircase needs (Little's law with the sessions of the logs): a
+        session lasts its think time plus the answer time of each of its requests."""
         vivo = self.config["vivo"]
         g, ep = self.global_mult, dict(self.endpoints)
-        if self.auto["target"] == "global":
+        if target == "global":
             g = level
         else:
-            ep[int(self.auto["target"])] = level
-        return (vivo["sesiones_s"] * g * vivo.get("sesion_s", 0.0)
-                + sum(d["sesiones_s"] * ep.get(d["estado"], 0.0) * d.get("sesion_s", 0.0) for d in vivo["dedicadas"]))
+            ep[int(target)] = level
+        sessions = vivo.get("sesion_s", 0.0) + vivo.get("peticiones_sesion", 1.0) * latency_s
+        return (vivo["sesiones_s"] * g * sessions
+                + sum(d["sesiones_s"] * ep.get(d["estado"], 0.0) * (d.get("sesion_s", 0.0) + d.get("pasos", 1) * latency_s)
+                      for d in vivo["dedicadas"]))
 
     def _requested_rps(self) -> float:
         vivo = self.config["vivo"]
@@ -264,22 +313,32 @@ class Control:
         sel = f'run="{run}",scenario="{scenario}",stage="main"'
 
         def one(expr):
-            rows = self._query(expr)
+            rows = self._query(expr, strict=True)
             return _value(rows[0]) if rows else None
+        try:
+            return self._figures(one, sel, run, scenario)
+        except OSError:   # Prometheus does not answer: no figures, not a healthy server
+            return {}
+
+    def _figures(self, one, sel: str, run: str, scenario: str) -> dict:
         rps = one(f"sum(rate(morfeo_requests_total{{{sel}}}[{WINDOW}]))")
         fail = one(f"sum(rate(morfeo_requests_total{{{sel},{FAILURES}}}[{WINDOW}]))")
         c4xx = one(f'sum(rate(morfeo_requests_total{{{sel},result="client_4xx"}}[{WINDOW}]))')
         p95 = one(f"histogram_quantile(0.95, sum by (le) (rate(morfeo_response_time_seconds_bucket{{{sel}}}[{WINDOW}])))")
-        return {"rps": rps, "fail_pct": 100 * (fail or 0) / rps if rps else None,
-                "c4xx_pct": 100 * (c4xx or 0) / rps if rps else None, "p95_ms": p95 * 1000 if p95 is not None else None}
+        mean = one(f"sum(rate(morfeo_response_time_seconds_sum{{{sel}}}[{WINDOW}])) / "
+                   f"sum(rate(morfeo_response_time_seconds_count{{{sel}}}[{WINDOW}]))")
+        users = one(f'sum(morfeo_active_threads{{run="{run}",scenario="{scenario}"}})')
+        return {"rps": rps or 0.0, "fail_pct": 100 * (fail or 0) / rps if rps else None,
+                "c4xx_pct": 100 * (c4xx or 0) / rps if rps else None, "p95_ms": p95 * 1000 if p95 is not None else None,
+                "mean_ms": mean * 1000 if mean is not None else None, "users": users}
 
     def _public_auto(self) -> dict | None:
         a = self.auto
         if not a:
             return None
-        out = {k: v for k, v in a.items() if k != "breach_since"}
-        out["next_in_s"] = (max(0.0, a["hold_s"] - (self.clock() - a["step_started"]))
-                            if a["active"] and not a["paused"] else None)
+        out = {k: v for k, v in a.items() if k not in ("breach_since", "tick_at")}
+        out["next_in_s"] = (max(0.0, a["hold_s"] - a.get("held_s", 0.0))
+                            if a["active"] and not a["paused"] and a["step_started"] is not None else None)
         out["failing_for_s"] = round(self.clock() - a["breach_since"], 1) if a.get("breach_since") else 0
         return out
 
@@ -329,7 +388,7 @@ class Control:
                                                  "clients_h": vivo["clientes"], "hours": vivo.get("horas")},
                 "sessions_rps": vivo["rps_x1"] * g, "requested_users": users,
                 "accounts": {"active": active, "pool": vivo["pool"], "reused": active > vivo["pool"]},
-                "threads": threads, "generator_limit": bool(threads and users > threads * 0.9),
+                "threads": threads, "generator_limit": bool(threads and users > threads * THREADS_SHARE),
                 "endpoints": rows, "live": live.get("total", {}), "changes": changes, "auto": auto}
 
     def _live(self, run: str | None, scenario: str | None) -> dict:
@@ -359,13 +418,19 @@ class Control:
             v["c4xx_pct"] = 100 * (v.get("c4xx_rps") or 0) / rps if rps else None
         return {"endpoints": per, "total": total}
 
-    def _query(self, expr: str) -> list[dict]:
+    def _query(self, expr: str, strict: bool = False) -> list[dict]:
+        """The rows of a Prometheus query; when it does not answer, none (or OSError with `strict`)."""
         url = f"{self.prometheus}/api/v1/query?" + urllib.parse.urlencode({"query": expr})
         try:
             with urllib.request.urlopen(url, timeout=3) as r:
-                return json.loads(r.read()).get("data", {}).get("result", [])
-        except Exception:   # the panel goes on without live figures
+                doc = json.loads(r.read())
+        except Exception as e:   # the panel goes on without live figures
+            if strict:
+                raise OSError(str(e)) from None
             return []
+        if strict and doc.get("status") != "success":
+            raise OSError(doc.get("error") or "Prometheus error")
+        return doc.get("data", {}).get("result", [])
 
     def metrics(self) -> str:
         with self.lock:
@@ -385,15 +450,18 @@ class Control:
             lines += ["# HELP morfeo_stress_step_seconds When each step of the automatic staircase started",
                       "# TYPE morfeo_stress_step_seconds gauge"]
             steps = [(s["level"], s["start"]) for s in auto["steps"]]
-            if auto["active"] or auto["outcome"]:
+            if (auto["active"] or auto["outcome"]) and auto.get("step_started") is not None:
                 steps.append((auto["level"], auto["step_started"]))
-            for level, start in dict(steps).items():
-                lines.append(f'morfeo_stress_step_seconds{{{labels},level="x{level:g}"}} {start:.3f}')
+            seen = set()
+            for level, start in reversed(steps):   # a level reached again after "back": its last start
+                if level not in seen:
+                    seen.add(level)
+                    lines.append(f'morfeo_stress_step_seconds{{{labels},level="{_level(level)}"}} {start:.3f}')
             if auto["outcome"] and auto.get("detail"):
                 lines += ["# HELP morfeo_stress_end_seconds When the automatic staircase ended, and why",
                           "# TYPE morfeo_stress_end_seconds gauge",
                           f'morfeo_stress_end_seconds{{{labels},outcome="{auto["outcome"]}",'
-                          f'level="x{auto["level"]:g}"}} {auto["detail"]["at"]:.3f}']
+                          f'level="{_level(auto["level"])}"}} {auto["detail"]["at"]:.3f}']
         return "\n".join(lines) + "\n"
 
 
@@ -410,6 +478,16 @@ def _value(row: dict) -> float | None:
     except (KeyError, IndexError, TypeError, ValueError):
         return None
     return x if math.isfinite(x) else None
+
+
+def _level(x: float) -> str:
+    return "x" + format(x, ".10g")   # x1000000, not x1e+06
+
+
+def _latency_s(m: dict) -> float:
+    """The mean answer time of the last figures (the p95 when there is no mean), in seconds."""
+    ms = m.get("mean_ms") if m.get("mean_ms") is not None else m.get("p95_ms")
+    return (ms or 0.0) / 1000
 
 
 def _esc(v) -> str:
@@ -544,7 +622,8 @@ function renderAuto(s){const a=s.auto,card=$("autoCard");card.hidden=!a;if(!a)re
   const target=a.target==="global"?"all traffic (share of the logs)":(s.endpoints.find(r=>r.index===a.target)||{}).name;
   $("autoLevel").textContent="x"+fmt(a.level,2);
   const last=a.last||{};$("autoText").textContent=" of the normal traffic on "+target+
-    (a.active?(a.paused?" · paused":" · next step in "+fmt(a.next_in_s,0)+" s"):"")+
+    (a.active?(a.paused?" · paused":a.step_started==null?" · waiting for the first requests":
+      " · next step in "+fmt(a.next_in_s,0)+" s"):"")+
     (a.failing_for_s?" · failing for "+fmt(a.failing_for_s,0)+" s":"");
   if(document.activeElement!==$("autoStep"))$("autoStep").value=a.step;
   if(document.activeElement!==$("autoHold"))$("autoHold").value=a.hold_s;

@@ -218,10 +218,14 @@ class StopServer:
         with self.lock:
             self.scenario, self.requested = scenario, None
 
-    def request(self, by: str, reason: str):
+    def request(self, by: str, reason: str) -> bool:
+        """Ask the running scenario to stop; False when no scenario is running yet (the caller may try again)."""
         with self.lock:
-            if self.scenario is not None and self.requested is None:
+            if self.scenario is None:
+                return False
+            if self.requested is None:
                 self.requested = StopRequest(by, reason)
+            return True
 
     def take(self) -> StopRequest | None:
         with self.lock:

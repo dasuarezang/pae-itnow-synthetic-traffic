@@ -66,15 +66,16 @@ def saturation(metrics: dict) -> list[dict]:
 
 
 def _step_at(steps: list[dict], current: dict | None, t: float | None) -> float | None:
-    """The multiplier of the step that was running at time t."""
+    """The multiplier of the step that was running at time t (None after a person took the load over)."""
     if t is None:
         return None
     for s in steps:
         if s["start"] <= t < s["end"]:
             return s["level"]
-    if current and t >= current.get("step_started", float("inf")):
-        return current.get("level")
-    return None
+    if not current or current.get("step_started") is None or t < current["step_started"]:
+        return None
+    end = (current.get("detail") or {}).get("at") if current.get("outcome") == "manual" else None
+    return current.get("level") if end is None or t < end else None
 
 
 def analyse(folder: Path) -> dict | None:
@@ -95,12 +96,14 @@ def analyse(folder: Path) -> dict | None:
         r["at_s"] = round(r["first_at"] - t0, 1) if r["first_at"] is not None and t0 is not None else None
         r["at_level"] = _step_at(steps, auto, r["first_at"])
     server = [r for r in resources if r["whose"] == "server" and r["first_at"] is not None]
+    gen = next((r for r in resources if r["whose"] == "generator" and r["first_at"] is not None), None)
     report = {
         "run": stress.get("run"), "scenario": stress.get("scenario"), "mode": stress.get("mode"), "x1": stress.get("x1"),
         "outcome": (auto or {}).get("outcome") or ("stopped" if auto else "manual"),
         "detail": (auto or {}).get("detail"), "steps": steps,
         "criteria": {k: (auto or {}).get(k) for k in ("max_error_pct", "max_p95_ms", "step", "hold_s", "start")},
         "first_saturated": server[0] if server else None, "resources": resources,
+        "generator_first": bool(gen and (not server or gen["first_at"] < server[0]["first_at"])),
     }
     (folder / "breaking-point.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "breaking-point.html").write_text(page(report), encoding="utf-8")
@@ -113,6 +116,9 @@ def verdict(report: dict) -> str:
     first = report.get("first_saturated")
     where = (f" First to saturate: {first['label'].lower()}"
              + (f" at x{first['at_level']:g}" if first.get("at_level") is not None else "") + ".") if first else ""
+    if report.get("generator_first"):
+        where += (" A load generator ran out of CPU before that: the load it sent may be less than asked for, "
+                  "so read these figures with care.")
     if report["outcome"] == "break":
         healthy = d.get("last_healthy_level")
         return (f"The server broke at x{d.get('level', 0):g} of the normal traffic"
