@@ -67,11 +67,14 @@ class Control:
         if not self.state_file:
             return
         tmp = self.state_file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"config": self.config, "running": self.running, "global": self.global_mult,
-                       "endpoints": {str(k): v for k, v in self.endpoints.items()}, "version": self.version,
-                       "changes": self.changes}, fh)
-        os.replace(tmp, self.state_file)
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"config": self.config, "running": self.running, "global": self.global_mult,
+                           "endpoints": {str(k): v for k, v in self.endpoints.items()}, "version": self.version,
+                           "changes": self.changes}, fh)
+            os.replace(tmp, self.state_file)
+        except OSError as e:   # the change is applied anyway; only a restart would lose it
+            sys.stderr.write(f"stresscontrol: could not save the state ({e})\n")
 
     # ---------------------------------------------------------------- the lab
     def configure(self, cfg: dict) -> dict:
@@ -353,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
         """The panel's own page (same origin) or a tool without browser headers (the lab, curl), addressed by a name
         of this machine or of the service (no DNS rebinding). Never another website."""
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        if host not in ("localhost", "127.0.0.1", "::1") and not host.startswith("stress-control"):
+        if host not in ("localhost", "127.0.0.1", "::1"):   # the lab posts from inside the pod, to 127.0.0.1
             return False
         return (self.headers.get("Sec-Fetch-Site") or "none").lower() in ("same-origin", "none")
 

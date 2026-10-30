@@ -23,6 +23,11 @@
   and KILL work as always. The moves of the sliders go with the results (`stress.json`) and are drawn in the JMeter
   view (*Stress control: multipliers*).
 - **Recreate the lab** to publish the panel's port on an existing kind cluster (`down --destroy`, then `up`).
+- Every plan of morfeo jmeter now draws its sessions and new-user ids per generator (`morfeo_generator` in the
+  seed): with several generators they no longer repeat each other, and new users created in a session get a `_g<n>`
+  suffix. Runs of the same plan are therefore not identical to runs before 1.3.0.
+- On clusters other than kind, open the panel through `morfeo-lab dashboard` (localhost): the panel only accepts
+  slider moves addressed to this machine.
 
 ## 1.2.0
 
