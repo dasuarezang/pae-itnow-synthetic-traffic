@@ -13,7 +13,7 @@ from .console import error, hint, kv, ok, step, warn
 from .errors import LabError
 from .paths import rel
 from .killswitch import kill_running
-from .run import finalize_scenario, open_in_browser, parse_properties, run, run_summaries, stop_running
+from .run import finalize_scenario, open_in_browser, parse_properties, run, run_summaries, stop_running, stress
 from .shell import cmd_name
 from .units import slug
 
@@ -35,6 +35,7 @@ Application
 Tests
   validate [plans...]          check plans without a cluster (--json for CI)
   run [plans...]               run plans against the deployed application
+  stress <plan>                stress test with the load set live on a control panel (sliders); see --endpoint
   stop                         stop the running test (from any terminal); the results are kept
   kill                         emergency: kill the load generators at once; the results are lost
 
@@ -113,6 +114,13 @@ def cmd_run(lab, args):
                reset=not args.no_reset, fresh=args.fresh, keep_job=args.keep_job, open_page=args.open,
                baseline=args.baseline, jmeter_report=not args.no_jmeter_report,
                properties=parse_properties(args.prop), autostop=not args.no_autostop)
+
+
+def cmd_stress(lab, args):
+    return stress(lab, args.plan, target=args.application, generators=_generators_arg(args.generators), tag=args.tag,
+                  endpoint=args.endpoint, keep_job=args.keep_job, open_page=args.open,
+                  jmeter_report=not args.no_jmeter_report, properties=parse_properties(args.prop),
+                  autostop=args.autostop)
 
 
 def cmd_stop(lab, args):
@@ -266,6 +274,23 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-autostop", action="store_true",
                    help="do not stop the test when the server fails (autostop in config/lab.yaml)")
     r.set_defaults(fn=cmd_run)
+
+    st = sub.add_parser("stress", help="stress test with the load set live on the control panel")
+    st.add_argument("plan", help="a plan of `morfeo jmeter --mode live`")
+    st.add_argument("--endpoint", metavar="ENDPOINT",
+                    help="force only this endpoint (for example 'POST /api/retirada' or 'retirada'); default: all "
+                         "the traffic, with the share of the logs")
+    st.add_argument("--application", help="default: the application that is deployed")
+    st.add_argument("--generators", default="auto", help="generators that divide the load; default: auto")
+    st.add_argument("--tag", help="label added to the run name (default: stress)")
+    st.add_argument("--prop", action="append", metavar="NAME=VALUE",
+                    help="JMeter property passed to every generator (-JNAME=VALUE); repeatable")
+    st.add_argument("--autostop", action="store_true",
+                    help="stop the test when the server fails (off by default: the point is to push it)")
+    st.add_argument("--keep-job", action="store_true", help="keep the generator pods (debugging)")
+    st.add_argument("--open", action="store_true", help="open the results page when finished")
+    st.add_argument("--no-jmeter-report", action="store_true", help="skip the JMeter HTML report (faster)")
+    st.set_defaults(fn=cmd_stress)
 
     sp = sub.add_parser("stop", help="stop the running test; the results so far are kept")
     sp.add_argument("--reason", help="why, shown in the report and in Grafana")

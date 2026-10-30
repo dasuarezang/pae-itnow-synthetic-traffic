@@ -33,6 +33,7 @@ cluster:
     app: 7070          # direct access to the application
     stop: 7071         # stop page of a running test (the stop button in Grafana opens it); served by `run`
     kill: 7072         # emergency button: kills JMeter at once (the red KILL button in Grafana); in the cluster
+    control: 7073      # control panel of stress tests (`morfeo-lab stress`): sliders that set the load live
 
 namespaces:
   app: morfeo-app

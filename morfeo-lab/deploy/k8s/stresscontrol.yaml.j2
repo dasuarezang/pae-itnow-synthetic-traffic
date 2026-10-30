@@ -1,0 +1,47 @@
+# The control panel of stress tests (deploy/stresscontrol/stresscontrol.py): sliders that set the load while a
+# `morfeo-lab stress` test runs. The generators read the multipliers from it; it needs no Kubernetes permissions.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: stress-control, namespace: "{{ ns.monitoring }}" }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: stress-control } }
+  template:
+    metadata:
+      labels: { app: stress-control }
+      annotations:
+        morfeo.io/script-hash: "{{ script_hash }}"
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 2
+{%- if node_selector %}
+      nodeSelector: {{ node_selector | tojson }}
+      # the system pool is the control-plane node on kind, like Prometheus and Grafana
+      tolerations: [ { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule } ]
+{%- endif %}
+      containers:
+        - name: stress-control
+          image: {{ image }}
+          imagePullPolicy: IfNotPresent
+          command: [python3, -u, /stresscontrol/stresscontrol.py]
+          env:
+            - { name: PORT, value: "8080" }
+            - { name: PROMETHEUS_URL, value: "{{ prometheus_url }}" }
+          ports: [ { name: http, containerPort: 8080 } ]
+          readinessProbe: { httpGet: { path: /healthz, port: 8080 }, periodSeconds: 5 }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits:   { cpu: 300m, memory: 96Mi }
+          volumeMounts: [ { name: script, mountPath: /stresscontrol, readOnly: true } ]
+      volumes: [ { name: script, configMap: { name: stress-control-script } } ]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: stress-control, namespace: "{{ ns.monitoring }}" }
+spec:
+  type: NodePort
+  selector: { app: stress-control }
+  ports: [ { port: 8080, targetPort: 8080, nodePort: 30073 } ]

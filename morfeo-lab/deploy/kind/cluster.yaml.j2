@@ -13,6 +13,8 @@ nodes:
       - { containerPort: 30070, hostPort: {{ cluster.ports.app }}, protocol: TCP }
       # the emergency button kills with a GET: only this machine may reach it
       - { containerPort: 30072, hostPort: {{ cluster.ports.kill }}, listenAddress: "127.0.0.1", protocol: TCP }
+      # the control panel of stress tests changes the load: only this machine may reach it
+      - { containerPort: 30073, hostPort: {{ cluster.ports.control }}, listenAddress: "127.0.0.1", protocol: TCP }
 {%- for i in range(cluster.nodes.app) %}
   - role: worker
     image: {{ cluster.node_image }}
