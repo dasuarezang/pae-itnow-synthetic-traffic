@@ -2,6 +2,23 @@
 
 ## 1.3.0
 
+### Stress tests: automatic staircase and breaking-point report
+
+- **`morfeo-lab stress <plan> --auto`**: an automatic staircase from `--start` (x of the normal traffic), adding
+  `--step` every `--hold` seconds, to all the traffic (the share of the logs) or to one endpoint (`--endpoint`). It
+  runs inside the control panel, so it goes on without the terminal; the panel shows the current step, the time to
+  the next one and every step so far, and can **pause**, **go back a step** and change the step and the hold live.
+  Moving a slider hands the load over to the person.
+- **Breaking point**: more than `--max-error-pct` % server errors (5) or a p95 above `--max-p95-ms` (the p95
+  objective of the application) for 10 s in a row. Before each step the autopilot checks that the users it needs at
+  once (Little's law with the sessions of the logs) fit in the threads of the generators: if not, it stops there and
+  says the **generators are the limit**, not the server. Either way the lab stops the test by itself.
+- **Breaking-point report** (`breaking-point.html` and `.json` in the scenario folder, and a summary in the
+  terminal): where it broke and at how much traffic, the last healthy step, every step with what was asked for and
+  what arrived, and **what saturated first** (CPU, memory, JVM heap and GC, Tomcat threads, HikariCP, the database,
+  the generators), in order and with the step that was running then.
+- Grafana marks every step and the end of the staircase on the charts.
+
 ### Stress tests with the load set live (first part)
 
 - **`morfeo-lab stress <plan>`**, a mode next to `run`: the load is set while the test runs, on a **control panel**

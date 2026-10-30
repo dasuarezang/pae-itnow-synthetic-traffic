@@ -26,9 +26,10 @@ restarts during a test, the load and the history go on where they were.
 The automatic staircase (`morfeo-lab stress --auto`) runs here too, so it goes on without the terminal: it starts at
 `start`, adds `step` (in x1 units) every `hold_s` seconds to the global multiplier or to one endpoint, and every 2 s
 looks at the last 15 s in Prometheus. The server breaks when more than `max_error_pct` % of the requests are server
-errors, or the p95 is above `max_p95_ms`, for 10 s in a row. At the end of a step, if the requests that arrive are
-less than 70 % of the ones asked for while the server is healthy, the generators are the limit, not the server. Either
-way the staircase stops there and the lab stops the test. Moving a slider hands the load over to the person.
+errors, or the p95 is above `max_p95_ms`, for 10 s in a row. Before each new step the autopilot works out the users
+that step needs at the same time (sessions per second x how long a session of the logs lasts, Little's law): if they
+do not fit in the threads of the generators, the generators would be the limit, not the server, and the staircase
+stops before it. Either way the lab stops the test. Moving a slider hands the load over to the person.
 """
 from __future__ import annotations
 
@@ -45,7 +46,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MAX_MULTIPLIER = 1_000_000
 BREAK_FOR_S = 10          # the server must fail for this long in a row
 WINDOW = "15s"            # what the autopilot looks at
-GENERATOR_SHARE = 0.7     # less than this share of the requests asked for arrive: the generators are the limit
 FAILURES = 'result=~"server_5xx|network|assertion"'
 
 
@@ -213,10 +213,16 @@ class Control:
             if a["paused"] or now - a["step_started"] < a["hold_s"]:
                 return None
             self._close_step(m, requested, now)
-            if not failing and requested > 0 and (m.get("rps") or 0) < GENERATOR_SHARE * requested:
-                self._finish("generator_limit", m, requested, now)
+            threads = cfg.get("threads")
+            following = round(a["level"] + a["step"], 6)
+            needed = self._users_at(following)
+            if threads and needed > threads:
+                # the next step needs more users at once than the generators have threads: from there on the
+                # generators, not the server, would set the limit (the requests would just not be sent)
+                self._finish("generator_limit", {**m, "next_level": following, "users_needed": needed,
+                                                 "threads": threads}, requested, now)
                 return "generator_limit"
-            a["level"] = round(a["level"] + a["step"], 6)
+            a["level"] = following
             a["step_started"] = now
             self._apply(a["level"])
             self._changed("auto")
@@ -235,6 +241,17 @@ class Control:
         a["detail"] = {"at": round(now, 3), "level": a["level"], "requested_rps": requested, **m,
                        "last_healthy_level": healthy[-1]["level"] if healthy else None}
         self._changed(f"auto:{outcome}")
+
+    def _users_at(self, level: float) -> float:
+        """Users at the same time that a level of the staircase needs (Little's law with the sessions of the logs)."""
+        vivo = self.config["vivo"]
+        g, ep = self.global_mult, dict(self.endpoints)
+        if self.auto["target"] == "global":
+            g = level
+        else:
+            ep[int(self.auto["target"])] = level
+        return (vivo["sesiones_s"] * g * vivo.get("sesion_s", 0.0)
+                + sum(d["sesiones_s"] * ep.get(d["estado"], 0.0) * d.get("sesion_s", 0.0) for d in vivo["dedicadas"]))
 
     def _requested_rps(self) -> float:
         vivo = self.config["vivo"]
@@ -537,8 +554,9 @@ function renderAuto(s){const a=s.auto,card=$("autoCard");card.hidden=!a;if(!a)re
   if(a.outcome==="break")b='<div class="banner break">The server broke at x'+fmt(a.level,2)+": "+pct(d.fail_pct)+
     " server errors, p95 "+(d.p95_ms==null?"–":fmt(d.p95_ms,0)+" ms")+". Last healthy step: "+
     (d.last_healthy_level==null?"none":"x"+fmt(d.last_healthy_level,2))+". The lab stops the test.</div>";
-  else if(a.outcome==="generator_limit")b='<div class="banner gen">The generators are the limit at x'+fmt(a.level,2)+
-    ": "+fmt(d.rps)+" of "+fmt(d.requested_rps)+" req/s arrive while the server is healthy. Use more --generators.</div>";
+  else if(a.outcome==="generator_limit")b='<div class="banner gen">The generators are the limit: the next step (x'+
+    fmt(d.next_level,2)+") needs "+fmt(d.users_needed,0)+" users at once and they have "+fmt(d.threads,0)+
+    " threads. The server was healthy at x"+fmt(a.level,2)+". Use more --generators.</div>";
   else if(a.outcome==="manual")b='<div class="banner man">You took over at x'+fmt(d.level,2)+": the staircase stopped.</div>";
   $("autoBanner").innerHTML=b;
   $("autoRows").innerHTML=a.steps.map(t=>"<tr><td>x"+fmt(t.level,2)+"</td><td>"+fmt(t.requested_rps)+" req/s</td><td>"+

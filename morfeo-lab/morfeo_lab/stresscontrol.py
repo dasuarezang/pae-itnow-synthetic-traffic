@@ -163,8 +163,9 @@ def outcome_reason(auto: dict) -> str:
         healthy = d.get("last_healthy_level")
         return (f"Breaking point at x{auto['level']:g} of the normal traffic: {fail}{p95}"
                 + (f"; last healthy step x{healthy:g}" if healthy is not None else ""))
-    return (f"The generators are the limit at x{auto['level']:g}: {d.get('rps') or 0:.1f} of "
-            f"{d.get('requested_rps') or 0:.1f} req/s arrive while the server is healthy (use more --generators)")
+    return (f"The generators are the limit: the server was healthy at x{auto['level']:g}, and the next step "
+            f"(x{d.get('next_level', 0):g}) needs {d.get('users_needed') or 0:.0f} users at once for "
+            f"{d.get('threads') or 0} threads (use more --generators)")
 
 
 class Keeper:

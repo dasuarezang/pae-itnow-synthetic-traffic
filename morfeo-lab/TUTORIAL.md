@@ -287,6 +287,16 @@ multiplica todo el tráfico manteniendo el reparto de los logs; cada fila de la 
 endpoint. Para forzar solo uno desde el principio: `--endpoint retirada`. Mira en Grafana (vista **Server**) qué
 se satura primero. Para acabar: **Stop the test** o Ctrl+C.
 
+Para que suba sola hasta que pete:
+
+```powershell
+python -m morfeo_lab stress scenarios\estres-vivo.jmx --auto --start 100 --step 100 --hold 60 --generators 3
+```
+
+Sube un escalón cada 60 s y para sola cuando el servidor falla (más del 5 % de errores o el p95 por encima de su
+objetivo durante 10 s) o cuando los generadores ya no dan para el siguiente escalón. Al acabar escribe
+`breaking-point.html` en la carpeta del escenario: en qué escalón se rompió y qué se saturó primero.
+
 ## 7. Ver los resultados y Grafana
 
 ```powershell

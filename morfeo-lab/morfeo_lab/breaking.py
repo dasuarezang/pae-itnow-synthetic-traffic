@@ -119,8 +119,9 @@ def verdict(report: dict) -> str:
                 + (f" ({d['requested_rps']:.1f} req/s asked for)" if d.get("requested_rps") is not None else "")
                 + (f"; last healthy step x{healthy:g}" if healthy is not None else "") + "." + where)
     if report["outcome"] == "generator_limit":
-        return (f"The load generators were the limit at x{d.get('level', 0):g}: the server was still healthy. "
-                "Run again with more --generators to find the breaking point." + where)
+        return (f"The load generators were the limit: the server was still healthy at x{d.get('level', 0):g}, and "
+                f"the next step needs {d.get('users_needed') or 0:,.0f} users at once for {d.get('threads') or 0:,} "
+                "threads. Run again with more --generators to find the breaking point." + where)
     if report["outcome"] == "manual":
         return "The load was set by hand on the control panel." + where
     return "The test was stopped before the server broke." + where
