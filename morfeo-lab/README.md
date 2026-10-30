@@ -137,6 +137,11 @@ morfeo-lab open                        # open the results page of the last run
    **Killing a test** is the emergency option: the red **KILL JMETER** button next to Stop in Grafana (one click, served
    from inside the cluster on `http://localhost:7072/kill`) or `morfeo-lab kill` kills the generators at once. The load
    stops in about a second, nothing is waited for, and the results of that test are lost.
+   **Stress tests**: `morfeo-lab stress <plan>` runs a plan of `morfeo jmeter --mode live` with the load set live on a
+   control panel (`http://localhost:7073`, the blue **Stress control** button in Grafana). x1 is the normal traffic
+   of the logs; a global slider multiplies it keeping the share of every endpoint, and one slider per endpoint forces
+   that endpoint alone (`--endpoint 'POST /api/retirada'` starts with only it). There is no upper limit: push it until
+   the server breaks. The application needs `dependencies.postgres.stress_seed_sql` ([docs/TARGETS.md](docs/TARGETS.md)).
 5. **`open`** shows the results; `open grafana` the live dashboards. `report <folder>` rebuilds the pages from the raw
    data (for instance after changing the objectives), and `compare <run> <run>` puts two runs side by side.
 

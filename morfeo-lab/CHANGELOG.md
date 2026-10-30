@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.0
+
+### Stress tests with the load set live (first part)
+
+- **`morfeo-lab stress <plan>`**, a mode next to `run`: the load is set while the test runs, on a **control panel**
+  with sliders (`http://localhost:7073`, a **Stress control** button next to Stop and KILL in both Grafana views). It
+  is served from inside the cluster, like the emergency button, and only this machine reaches it.
+- The plan is a plan of `morfeo jmeter --mode live` (morfeo-python). **x1 is the normal traffic of the logs**: the
+  mean sessions per hour of the hours with activity, with the clients per hour of the logs. Nothing is fixed for an
+  application: the endpoints, their share, the pauses and the number of clients come from the logs.
+- **Global slider**: sessions that follow the Markov chain of the logs, so every endpoint keeps the share of the
+  logs at any load; x10 is ten times the normal traffic, with ten times the clients. **One slider per endpoint**:
+  users that only call that endpoint, at the pace of the logs, on top of the sessions. `--endpoint 'POST /api/x'`
+  starts with only that endpoint. Logarithmic sliders with a box for any value: there is no upper limit.
+- The panel shows, per endpoint and live: normal, requested and actual req/s, p95, server errors and 4xx; the users
+  requested and actual; the active accounts; and a warning when the generators, not the server, set the limit.
+- **Accounts**: before the test the lab adds them to the database with the new `dependencies.postgres.stress_seed_sql`
+  of the application (a pool sized from the clients of the logs, and accounts with balance to spare for the users
+  that only call one endpoint). bank-api has one.
+- The automatic stop is off by default in `stress` (the point is to push the server; `--autostop` turns it on); Stop
+  and KILL work as always. The moves of the sliders go with the results (`stress.json`) and are drawn in the JMeter
+  view (*Stress control: multipliers*).
+- **Recreate the lab** to publish the panel's port on an existing kind cluster (`down --destroy`, then `up`).
+
 ## 1.2.0
 
 ### Emergency button: kill JMeter at once

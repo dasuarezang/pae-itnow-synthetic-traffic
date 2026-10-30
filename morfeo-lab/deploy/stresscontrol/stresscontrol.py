@@ -211,7 +211,9 @@ h1{font-size:20px;margin:0 0 2px}.sub{color:var(--muted);margin:0 0 16px}
 input[type=range]{width:100%;accent-color:var(--accent)}
 input[type=number]{width:100%;background:#0c0f13;color:var(--ink);border:1px solid var(--rule);border-radius:6px;
 padding:6px 8px;font:inherit;font-variant-numeric:tabular-nums}
-.scale{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;margin-top:2px}
+.scale{position:relative;height:16px;color:var(--muted);font-size:11px;margin-top:2px}
+.scale span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.scale span:first-child{transform:none}.scale span:last-child{transform:translateX(-100%)}
 .tbl{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:8px 8px;border-bottom:1px solid var(--rule);vertical-align:middle}
 th{color:var(--muted);font-weight:600;font-size:12px}td.name{font-family:ui-monospace,Consolas,monospace;font-size:13px}
@@ -245,7 +247,9 @@ function grow(m){while(m>Math.pow(10,hi)*0.999){hi+=1}}
 function fmt(x,d=2){if(x===null||x===undefined||!isFinite(x))return "–";return x>=1000?Math.round(x).toLocaleString("en"):(+x).toFixed(d)}
 function pct(x){return x===null||x===undefined?"–":fmt(x,2)+" %"}
 function cls(x,a,b){return x===null||x===undefined?"muted":x>=b?"bad":x>=a?"warn":"ok"}
-function scale(){$("gscale").innerHTML=["off","x"+Math.pow(10,lo),"x1","x"+Math.pow(10,hi)].map(t=>"<span>"+t+"</span>").join("")}
+// each label where its value is on the slider (logarithmic): "x1" is not in the middle
+function scale(){$("gscale").innerHTML=[["off",0],["x1",toPos(1)/10],["x"+Math.pow(10,hi).toLocaleString("en"),100]]
+  .map(t=>'<span style="left:'+t[1]+'%">'+t[0]+"</span>").join("")}
 async function send(body,key){sending[key]=true;
   try{const r=await fetch("/api/set",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(r.ok){status=Object.assign(status||{},await r.json())}}catch(e){} finally{setTimeout(()=>{sending[key]=false},600)}}
@@ -263,7 +267,8 @@ function render(){const s=status;if(!s)return;
     " sessions/h, "+fmt(s.x1.rps,4)+" req/s, "+s.x1.clients_h+" clients/h";
   const L=s.live||{};
   $("tiles").innerHTML=[["Requested req/s",fmt(s.endpoints.reduce((a,r)=>a+r.requested_rps,0))],
-    ["Actual req/s",fmt(L.rps)],["Users (requested)",fmt(s.requested_users,0)],["Users (actual)",fmt(L.users,0)],
+    ["Actual req/s",fmt(L.rps)],["Users (requested)",fmt(s.requested_users,0)],
+    ["Generator threads",s.threads?fmt(s.threads,0):"–"],
     ["Server errors",'<span class="'+cls(L.fail_pct,1,5)+'">'+pct(L.fail_pct)+"</span>"],
     ["4xx",'<span class="'+cls(L.c4xx_pct,20,50)+'">'+pct(L.c4xx_pct)+"</span>"],
     ["Active accounts",fmt(s.accounts.active,0)+" / "+fmt(s.accounts.pool,0)]]
