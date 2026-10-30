@@ -44,6 +44,7 @@ ACTIVE_SHARE_OF_PEAK = 1 / 3   # horas con actividad: las que llegan a esta part
 CONTROL_REFRESH_MS = 2000      # cada cuánto se leen los multiplicadores
 MAX_IDLE_WAIT_MS = 2000        # un hilo sin llegada próxima vuelve a mirar como mucho tras esta espera
 RESYNC_MS = 5000               # llegadas más atrasadas que esto: el generador no da abasto, se descartan
+SUMMARY_MS = 30000             # cada cuánto deja el plan en jmeter.log sus llegadas empezadas y descartadas
 
 # Los scripts se escriben sin la secuencia dólar-llave (JMeter la interpretaría antes que Groovy).
 
@@ -70,6 +71,15 @@ Map leerControl(Map V, Map viejo, long ahora, def props, def log) {
             con.setConnectTimeout(1000)
             con.setReadTimeout(1000)
             def j = new groovy.json.JsonSlurper().parse(con.getInputStream(), 'UTF-8')
+            if (j.running == false && viejo != null) {
+                // the panel lost its state (a new pod) in the middle of the test: keep the last multipliers
+                if (!(viejo.avisado ?: false)) {
+                    log.warn('MORFEO: el panel de control dice que no hay prueba; se mantienen los últimos multiplicadores')
+                    viejo.avisado = true
+                }
+                viejo.leido = ahora
+                return viejo
+            }
             g = (j.global ?: 0) as double
             for (int i = 0; i < n; i++) {
                 def v = j.endpoints == null ? null : j.endpoints[String.valueOf(i)]
@@ -162,6 +172,7 @@ if (L == null) {
             L.empezadas = 0L
             L.tarde = 0L
             L.descartadas = 0L
+            L.resumen = System.currentTimeMillis()
             props.put(clave, L)
         }
     }
@@ -177,8 +188,9 @@ synchronized (L) {
     }
     double x = (double) L.siguiente
     if (x >= 0d && x < ahora - RESINCRONIZAR) {
-        // Todos los hilos estaban ocupados demasiado tiempo: el generador no da abasto a esta tasa.
-        L.descartadas = (long) L.descartadas + 1L
+        // Todos los hilos estaban ocupados demasiado tiempo: el generador no da abasto a esta tasa. Las llegadas de
+        // ese retraso se descartan (y se cuentan) en vez de mandarlas todas de golpe.
+        L.descartadas = (long) L.descartadas + Math.round((ahora - x) / 1000d * tasa)
         x = (double) ahora
     }
     if (x >= 0d && x - ahora <= ESPERA_MAX) {
@@ -190,6 +202,13 @@ synchronized (L) {
         }
     } else if (x >= 0d) {
         espera = (long) Math.max(1d, Math.min((double) ESPERA_MAX, x - ahora))
+    }
+    if (ahora - (long) L.resumen >= RESUMEN) {
+        // Cada 30 s, no solo al final: una prueba de estrés acaba con Stop y su tearDown puede no llegar a ejecutarse.
+        L.resumen = ahora
+        log.info(String.format(Locale.ROOT,
+            'MORFEO: en vivo: %d llegadas empezadas, %d con más de 1 s de retraso, %d descartadas por falta de hilos libres (tasa %.2f/s)',
+            (long) L.empezadas, (long) L.tarde, (long) L.descartadas, tasa))
     }
 }
 if (llegada < 0d) {
@@ -242,6 +261,25 @@ if (elegido < 0) {
 return Math.max(0L, Math.round(llegada - ahora))
 """
 )
+
+GROOVY_LIVE_SUMMARY = """\
+// Resumen del modo en vivo de este generador, en jmeter.log y en la consola: sesiones y usuarios dedicados que
+// empezaron, los que empezaron con más de 1 s de retraso y las llegadas descartadas porque todos los hilos estaban
+// ocupados (el límite del generador, no del servidor).
+String clave = 'morfeo.vivo.' + org.apache.jmeter.threads.JMeterContextService.getTestStartTime()
+Map L = (Map) props.get(clave)
+if (L != null) {
+    String linea
+    synchronized (L) {
+        linea = String.format(Locale.ROOT,
+            'MORFEO: en vivo: %d llegadas empezadas, %d con más de 1 s de retraso, %d descartadas por falta de hilos libres',
+            (long) L.empezadas, (long) L.tarde, (long) L.descartadas)
+    }
+    log.info(linea)
+    OUT.println(linea)
+    props.remove(clave)
+}
+"""
 
 GROOVY_LIVE_NEXT_STATE = """\
 // Siguiente estado: el de la cadena de Markov o, para un usuario dedicado, el mismo endpoint hasta acabar su sesión.
