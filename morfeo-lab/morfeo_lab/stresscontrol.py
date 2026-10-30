@@ -127,16 +127,26 @@ def seed_sql(pg: dict | None, vivo: dict, app: str) -> str:
 
 
 # ------------------------------------------------------------------ talking to the panel
-_POST = ("import sys, urllib.request\n"
+_POST = ("import sys, urllib.error, urllib.request\n"
          "req = urllib.request.Request('http://127.0.0.1:8080' + sys.argv[1], data=sys.argv[2].encode(), "
          "headers={'Content-Type': 'application/json'})\n"
-         "print(urllib.request.urlopen(req, timeout=10).read().decode())\n")
+         "try:\n"
+         "    print(urllib.request.urlopen(req, timeout=10).read().decode())\n"
+         "except urllib.error.HTTPError as e:\n"
+         "    print(e.read().decode())\n"
+         "    sys.exit(3)\n")
 
 
 def _post(lab: dict, kube: Kube, path: str, body: dict) -> dict:
     """From inside the panel's pod: works the same with kind and with any other cluster."""
     res = kube.kubectl("exec", "-n", lab["namespaces"]["monitoring"], "deployment/stress-control", "--", "python3",
                        "-c", _POST, path, json.dumps(body), capture=True, quiet=True, check=False, timeout=30)
+    if res.returncode == 3:   # the panel answered, and refused: say why
+        try:
+            reason = json.loads(res.stdout or "{}").get("error")
+        except json.JSONDecodeError:
+            reason = None
+        raise LabError("The stress control panel refused the test: " + (reason or (res.stdout or "").strip()[-400:]))
     if res.returncode != 0:
         raise LabError("The stress control panel does not answer. Run `morfeo-lab up` to install it.\n"
                        + (res.stderr or "").strip()[-400:])
@@ -173,13 +183,16 @@ class Keeper:
     node, `up` run again) is configured again with the last multipliers and the whole history the lab saw. The
     generators keep the last multipliers meanwhile, so the load does not stop."""
     EVERY_S = 3
+    CHANGES_EVERY = 4   # the whole history of the sliders, every 4 looks (it only matters to restore a panel)
 
     def __init__(self, lab: dict, kube: Kube, on_outcome=None, **cfg):
-        """`on_outcome(auto)`: called once when the automatic staircase ends with a break or the generator limit."""
+        """`on_outcome(auto) -> bool`: called when the automatic staircase ends with a break or the generator limit,
+        again on the next looks until it returns True (the stop was accepted)."""
         self.lab, self.kube, self.cfg, self.on_outcome = lab, kube, cfg, on_outcome
         self.seen: tuple[float, dict, list, dict | None] | None = None
         self.outcome: dict | None = None
         self.restored = 0
+        self.looks = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -196,15 +209,19 @@ class Keeper:
         if not isinstance(st, dict):
             return
         if st.get("configured") and st.get("running") and st.get("run") == self.cfg["run_id"]:
-            changes = status(self.lab, self.kube, "/api/changes")
+            changes = self.seen[2] if self.seen else []
+            if self.looks % self.CHANGES_EVERY == 0:
+                got = status(self.lab, self.kube, "/api/changes")
+                changes = got if isinstance(got, list) else changes
+            self.looks += 1
             # the status lists the endpoints as rows of the panel, each with its multiplier
             self.seen = (st["global"], {int(r["index"]): r["multiplier"] for r in st["endpoints"] if r.get("multiplier")},
-                         changes if isinstance(changes, list) else [], st.get("auto"))
+                         changes, st.get("auto"))
             auto = st.get("auto") or {}
             if self.outcome is None and auto.get("outcome") in OUTCOMES:
-                self.outcome = auto
-                if self.on_outcome:
-                    self.on_outcome(auto)
+                # only once the stop is accepted: before the scenario runs it is not yet, and the next look tries again
+                if self.on_outcome is None or self.on_outcome(auto):
+                    self.outcome = auto
         elif self.seen is not None:
             g, eps, changes, auto = self.seen
             configure(self.lab, self.kube, **{**self.cfg, "global_mult": g, "endpoints": eps, "auto": None},

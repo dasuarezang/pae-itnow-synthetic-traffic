@@ -189,13 +189,13 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                                  threads=count * threads if threads else None)
                     stresscontrol.configure(lab, kube, **panel, auto=stress.get("auto"))
 
-                    def stop_at(auto, page=stop_page):
-                        # the staircase found the end: the same path as the stop page (the generators keep results)
+                    def stop_at(auto, page=stop_page) -> bool:
+                        # the staircase found the end: the same path as the stop page (the generators keep results);
+                        # False until a scenario is running to take it, and the keeper tries again
                         reason = stresscontrol.outcome_reason(auto)
                         if page is not None:
-                            page.request("stress", reason)
-                        else:
-                            stop_running(lab, reason)
+                            return page.request("stress", reason)
+                        return stop_running(lab, reason, by="stress", quiet=True) == 0
                     keeper = stresscontrol.Keeper(lab, kube, on_outcome=stop_at, **panel).start()
                     ok(f"Stress control panel: {stresscontrol.panel_url(lab)}   "
                        f"{dim('(sliders: x1 is the normal traffic of the logs)')}")
@@ -239,9 +239,10 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     return 1 if any(s["verdict"] in ("FAIL", "ERROR") for s in summaries) else 0
 
 
-def stop_running(lab: dict, reason: str | None = None) -> int:
+def stop_running(lab: dict, reason: str | None = None, *, by: str = "terminal", quiet: bool = False) -> int:
     """`morfeo-lab stop`: ask every running load generator to stop. It works from any terminal: the request goes to
-    the pods, and the `morfeo-lab run` that started the test collects and analyses the results as usual."""
+    the pods, and the `morfeo-lab run` that started the test collects and analyses the results as usual. `by` and
+    `quiet` are for the automatic staircase, which stops its own test from a thread: 1 when no generator runs yet."""
     require_tools(*tools_for(lab))
     kube = Kube(lab)
     kube.require_cluster()
@@ -251,11 +252,15 @@ def stop_running(lab: dict, reason: str | None = None) -> int:
         raise LabError("Could not list the load generators: is the cluster reachable?")
     pods = [p for p in found.get("items", []) if p.get("status", {}).get("phase") == "Running"]
     if not pods:
+        if quiet:
+            return 1
         info("No test is running")
         return 0
-    req = StopRequest("terminal", reason or "Stopped by hand with morfeo-lab stop")
+    req = StopRequest(by, reason or "Stopped by hand with morfeo-lab stop")
     gens = [GeneratorPod(kube, ns, p["metadata"]["name"], i) for i, p in enumerate(pods)]
     in_parallel(lambda g: g.request_stop(req.payload()), gens)
+    if quiet:
+        return 0
     tests = sorted({(p["metadata"].get("labels", {}).get("morfeo.io/run", "?"),
                      p["metadata"].get("labels", {}).get("morfeo.io/scenario", "?")) for p in pods})
     for run_id, scenario in tests:
@@ -275,7 +280,11 @@ def _end_stress(lab: dict, kube: Kube, folder: Path):
         keep = {k: st.get(k) for k in ("run", "scenario", "mode", "x1", "global", "endpoints", "auto")}
         keep["changes"] = changes if isinstance(changes, list) else st.get("changes")
         (folder / "stress.json").write_text(json.dumps(keep, indent=2, ensure_ascii=False), encoding="utf-8")
-        report = breaking.analyse(folder)
+        try:
+            report = breaking.analyse(folder)
+        except Exception as e:   # the results of the test matter more than this page
+            warn(f"Could not write the breaking-point report: {e}")
+            report = None
         if report:
             step("Breaking point")
             info(breaking.verdict(report))

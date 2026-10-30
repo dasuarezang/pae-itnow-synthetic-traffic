@@ -23,11 +23,13 @@ class Clock:
         return self.t
 
 
-def auto_panel(**auto):
+def auto_panel(start_traffic=True, **auto):
     clock = Clock()
     c = script.Control(None, clock=clock)
     c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 1.0, "endpoints": {},
                  "threads": 1000, "auto": {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0, "max_p95_ms": 300, **auto}})
+    if start_traffic:
+        c.tick(healthy(c))   # the first requests arrive: the first step starts now
     return c, clock
 
 
@@ -77,16 +79,17 @@ class Autopilot(unittest.TestCase):
         self.assertIsNone(c.tick(lambda run, scenario: {"rps": 1.0, "fail_pct": 50.0, "p95_ms": 10.0}))
 
     def test_the_generators_as_the_limit_are_not_a_break(self):
-        # 1000 threads; at xL the sessions need 0.01 x L x 60 users at once: x1666 fits, x1666.5 does not
-        c, clock = auto_panel(start=1600, step=66.5)
+        # 1000 threads, 90 % usable; at xL a session lasts 60 s of thinking + 3.5 answers of 20 ms, so the sessions
+        # need 0.01 x L x 60.07 users at once: x1450 (871) fits, x1500 (901) does not
+        c, clock = auto_panel(start=1400, step=50)
         clock.t += 61
-        self.assertIsNone(c.tick(healthy(c)))              # x1666.5 needs 999.9 users: it fits
+        self.assertIsNone(c.tick(healthy(c)))
         clock.t += 61
         self.assertEqual(c.tick(healthy(c)), "generator_limit")
         d = c.auto["detail"]
-        self.assertEqual((c.auto["level"], d["next_level"], d["threads"]), (1666.5, 1733.0, 1000))
-        self.assertGreater(d["users_needed"], 1000)
-        self.assertEqual(c.state()["global"], 1666.5)    # it never asks for more than the generators can send
+        self.assertEqual((c.auto["level"], d["next_level"], d["threads"]), (1450.0, 1500.0, 1000))
+        self.assertAlmostEqual(d["users_needed"], 0.01 * 1500 * 60.07)
+        self.assertEqual(c.state()["global"], 1450.0)    # it never asks for more than the generators can send
         slow = auto_panel()[0]
         clock2 = slow.clock
         clock2.t += 61
@@ -149,6 +152,86 @@ class Autopilot(unittest.TestCase):
         again = script.Control(None, clock=clock)
         again.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "global": 1.5, "auto_state": state})
         self.assertEqual((again.auto["level"], len(again.auto["steps"])), (1.5, 1))
+        # restored while the server fails: the count of the failure starts again and it still breaks
+        failing = lambda run, scenario: {"rps": 1.0, "fail_pct": 30.0, "p95_ms": 50.0}
+        self.assertIsNone(again.tick(failing))
+        clock.t += 10
+        self.assertEqual(again.tick(failing), "break")
+
+    def test_no_traffic_yet_no_step(self):
+        c, clock = auto_panel(start_traffic=False)
+        for m in ({}, {"rps": 0.0, "fail_pct": None, "p95_ms": None, "users": 0}):
+            clock.t += 120
+            self.assertIsNone(c.tick(lambda run, scenario, m=m: m))
+        self.assertEqual((c.auto["level"], c.auto["steps"], c.auto["step_started"]), (1.0, [], None))
+        self.assertIsNone(c.status()["auto"]["next_in_s"])
+        clock.t += 5
+        c.tick(healthy(c))                                  # the first requests: the hold starts here
+        self.assertEqual(c.auto["step_started"], clock.t)
+        clock.t += 59
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 1.0)
+        clock.t += 2
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 1.5)
+
+    def test_without_figures_the_hold_waits(self):
+        c, clock = auto_panel()
+        clock.t += 30
+        c.tick(healthy(c))
+        clock.t += 100
+        self.assertIsNone(c.tick(lambda run, scenario: {}))   # Prometheus does not answer: these 100 s do not count
+        clock.t += 20
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 1.0)
+        clock.t += 11
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 1.5)
+
+    def test_a_server_that_does_not_answer_breaks(self):
+        c, clock = auto_panel()
+        hung = lambda run, scenario: {"rps": 0.0, "fail_pct": None, "p95_ms": None, "users": 300}
+        self.assertIsNone(c.tick(hung))
+        clock.t += 10
+        self.assertEqual(c.tick(hung), "break")
+        gone, clock2 = auto_panel()       # no users either: the generators stopped, not the server
+        stopped = lambda run, scenario: {"rps": 0.0, "fail_pct": None, "p95_ms": None, "users": 0}
+        gone.tick(stopped)
+        clock2.t += 30
+        self.assertIsNone(gone.tick(stopped))
+
+    def test_the_last_healthy_step_meets_the_p95_too(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        c.tick(healthy(c))                                  # x1 healthy
+        slowish = lambda run, scenario: {"rps": 1.0, "fail_pct": 0.0, "p95_ms": 450.0}
+        clock.t += 52
+        c.tick(healthy(c))
+        clock.t += 8
+        c.tick(slowish)                                     # x1.5 ends slow, 0 s into the breach
+        clock.t += 10
+        self.assertEqual(c.tick(slowish), "break")
+        self.assertEqual(c.auto["detail"]["last_healthy_level"], 1.0)
+
+    def test_the_end_of_the_test_wins_over_a_look_under_way(self):
+        c, clock = auto_panel()
+        clock.t += 61
+
+        def measure_while_the_lab_ends(run, scenario):
+            c.idle()
+            return {"rps": 1.0, "fail_pct": 0.0, "p95_ms": 20.0}
+        c.tick(measure_while_the_lab_ends)
+        self.assertEqual((c.state()["global"], c.auto["level"], c.auto["active"]), (0.0, 1.0, False))
+
+    def test_wrong_staircases_are_refused(self):
+        with self.assertRaises(ValueError):
+            auto_panel(start=2000)             # 1200 users at once for 1000 threads
+        for bad in ({"max_error_pct": -1}, {"max_error_pct": 100}, {"max_p95_ms": 0}):
+            with self.assertRaises(ValueError):
+                auto_panel(**bad)
+
+    def test_big_levels_in_grafana(self):
+        self.assertEqual((script._level(1_000_000), script._level(2.5)), ("x1000000", "x2.5"))   # not x1e+06
 
 
 class LabSide(unittest.TestCase):
@@ -160,13 +243,36 @@ class LabSide(unittest.TestCase):
         st = json.loads(json.dumps(c.status()))
         stops = []
         cfg = dict(vivo=VIVO, run_id="r1", scenario="s", mode="auto", global_mult=1.0, endpoints={}, threads=1000)
+        accepted = iter([False, True])   # the scenario is not running yet the first time
+
+        def stop(auto):
+            stops.append(auto)
+            return next(accepted)
         with mock.patch.object(stresscontrol, "status", side_effect=lambda lab, kube, path="/api/status":
                                st if path == "/api/status" else []):
-            k = stresscontrol.Keeper(LAB, mock.Mock(), on_outcome=stops.append, **cfg)
-            k.check()
-            k.check()
-        self.assertEqual(len(stops), 1)
+            k = stresscontrol.Keeper(LAB, mock.Mock(), on_outcome=stop, **cfg)
+            for _ in range(3):
+                k.check()
+        self.assertEqual(len(stops), 2)                     # tried again until accepted, then never more
         self.assertIn("generators are the limit", stresscontrol.outcome_reason(stops[0]))
+
+    def test_a_stop_before_the_scenario_runs_is_not_accepted(self):
+        from morfeo_lab.run.stop import StopServer
+        page = StopServer(0)
+        self.assertFalse(page.request("stress", "x"))
+        page.running("s")
+        self.assertTrue(page.request("stress", "x"))
+        self.assertEqual(page.take().by, "stress")
+
+    def test_a_broken_report_does_not_take_the_run_down(self):
+        from morfeo_lab import run as run_mod
+        st = {"configured": True, "run": "r1", "scenario": "s", "auto": None}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(run_mod.stresscontrol, "status", return_value=st), \
+                mock.patch.object(run_mod.stresscontrol, "idle"), \
+                mock.patch.object(run_mod.breaking, "analyse", side_effect=ValueError("broken")):
+            run_mod._end_stress(LAB, mock.Mock(), Path(tmp))
+            self.assertTrue((Path(tmp) / "stress.json").exists())
 
     def test_the_reason_of_a_break(self):
         reason = stresscontrol.outcome_reason({"outcome": "break", "level": 7.5, "detail": {
@@ -197,6 +303,9 @@ class LabSide(unittest.TestCase):
         args = cli.build_parser().parse_args(["stress", "p.jmx", "--auto", "--hold", "2"])
         with self.assertRaises(LabError):
             cli._auto_args(args)
+        for bad in (["--max-error-pct", "100"], ["--max-error-pct", "-1"], ["--max-p95-ms", "0"]):
+            with self.assertRaises(LabError):
+                cli._auto_args(cli.build_parser().parse_args(["stress", "p.jmx", "--auto", *bad]))
         args = cli.build_parser().parse_args(["stress", "p.jmx", "--auto"])
         self.assertEqual(cli._auto_args(args), {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0})
 
