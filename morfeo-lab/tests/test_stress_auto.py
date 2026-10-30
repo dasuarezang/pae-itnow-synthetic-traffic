@@ -230,6 +230,74 @@ class Autopilot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 auto_panel(**bad)
 
+    def test_a_test_that_winds_down_is_not_a_break(self):
+        c, clock = auto_panel()
+        stopping = lambda run, scenario: {"rps": 0.0, "fail_pct": None, "p95_ms": None, "users": 300, "stopping": True}
+        for _ in range(10):
+            clock.t += 10
+            self.assertIsNone(c.tick(stopping))             # stopped by hand with slow requests still in flight
+        self.assertEqual((c.auto["outcome"], c.auto["level"], c.auto["steps"]), (None, 1.0, []))
+
+    def test_a_hung_server_does_not_get_more_steps(self):
+        c, clock = auto_panel()
+        silent = lambda run, scenario: {"rps": 0.0, "fail_pct": None, "p95_ms": None, "users": 0}
+        for _ in range(10):
+            clock.t += 10
+            c.tick(silent)                                   # no answers and no users counted: the hold does not run
+        self.assertEqual((c.state()["global"], c.auto["steps"]), (1.0, []))
+
+    def test_no_new_step_while_failing(self):
+        c, clock = auto_panel()
+        clock.t += 55
+        c.tick(healthy(c))
+        clock.t += 6
+        self.assertIsNone(c.tick(lambda run, scenario: {"rps": 1.0, "fail_pct": 50.0, "p95_ms": 10.0}))
+        self.assertEqual(c.state()["global"], 1.0)        # the hold is over, but it may be breaking: wait
+
+    def test_a_slower_server_is_its_breaking_point_not_the_generators(self):
+        # 90 % of 1000 threads: x1400 needs 0.01 x 1400 x (60 + 3.5 x 0.002) = 840 users at ease, but 987 with 3 s
+        # per answer
+        c, clock = auto_panel(start=1300, step=50, max_p95_ms=None)
+        clock.t += 61
+        c.tick(lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 4.0, "mean_ms": 2.0})
+        slow = lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 6000.0, "mean_ms": 3000.0}
+        clock.t += 61
+        self.assertEqual(c.tick(slow), "break")
+        d = c.auto["detail"]
+        self.assertEqual((d["cause"], c.auto["level"], d["next_level"]), ("slow", 1350.0, 1400.0))
+        self.assertIn("slowing down: 3000 ms per answer against 2 ms", stresscontrol.outcome_reason(c.auto))
+        # the same with the answer time of the start: the generators are the limit
+        g, clock2 = auto_panel(start=1300, step=50, max_p95_ms=None)
+        fast = lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 4.0, "mean_ms": 2.0}
+        for _ in range(4):
+            clock2.t += 61
+            g.tick(fast)
+        self.assertEqual((g.auto["outcome"], g.auto["level"]), ("generator_limit", 1450.0))   # x1500: 900.1
+
+    def test_a_restarted_panel_does_not_jump_a_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = Clock()
+            state = str(Path(tmp) / "control.json")
+            c = script.Control(None, clock=clock, state_file=state)
+            c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 1.0, "endpoints": {},
+                         "threads": 1000, "auto": {"start": 1.0, "step": 0.5, "hold_s": 60}})
+            c.tick(healthy(c))
+            clock.t += 10
+            c.tick(healthy(c))
+            clock.t += 600                                     # the pod was away for 10 minutes
+            again = script.Control(None, clock=clock, state_file=state)
+            again.tick(healthy(again))
+            # the hold goes on from what was saved; the 10 minutes away do not count
+            self.assertEqual((again.state()["global"], again.auto["held_s"]), (1.0, 0.0))
+
+    def test_a_refused_staircase_changes_nothing(self):
+        c, _ = auto_panel()
+        before = c.state()
+        with self.assertRaises(ValueError):
+            c.configure({"vivo": VIVO, "run": "r2", "scenario": "s", "global": 9, "threads": 1000,
+                         "auto": {"start": 5000, "step": 1, "hold_s": 60}})
+        self.assertEqual((c.state(), c.config["run"]), (before, "r1"))
+
     def test_big_levels_in_grafana(self):
         self.assertEqual((script._level(1_000_000), script._level(2.5)), ("x1000000", "x2.5"))   # not x1e+06
 

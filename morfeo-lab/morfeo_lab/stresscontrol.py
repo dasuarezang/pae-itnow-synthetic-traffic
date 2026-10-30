@@ -168,14 +168,24 @@ def outcome_reason(auto: dict) -> str:
     """The sentence of the stop request: why the automatic staircase stopped the test."""
     d = auto.get("detail") or {}
     if auto["outcome"] == "break":
-        p95 = f", p95 {d['p95_ms']:.0f} ms" if d.get("p95_ms") is not None else ""
-        fail = f"{d['fail_pct']:.2f} % server errors" if d.get("fail_pct") is not None else "no data"
-        healthy = d.get("last_healthy_level")
-        return (f"Breaking point at x{auto['level']:g} of the normal traffic: {fail}{p95}"
-                + (f"; last healthy step x{healthy:g}" if healthy is not None else ""))
+        return (f"Breaking point at x{auto['level']:g} of the normal traffic: {break_cause(d)}"
+                + (f"; last healthy step x{d['last_healthy_level']:g}" if d.get("last_healthy_level") is not None else ""))
     return (f"The generators are the limit: the server was healthy at x{auto['level']:g}, and the next step "
             f"(x{d.get('next_level', 0):g}) needs {d.get('users_needed') or 0:.0f} users at once for "
             f"{d.get('threads') or 0} threads (use more --generators)")
+
+
+def break_cause(d: dict) -> str:
+    """What the server did at its breaking point, from the detail of the staircase."""
+    if d.get("cause") == "no_answers":
+        return f"no answers for 10 s while {d.get('users') or 0:,.0f} users waited"
+    if d.get("cause") == "slow":
+        return (f"it is slowing down: {d.get('mean_ms') or 0:.0f} ms per answer against "
+                f"{d.get('base_latency_ms') or 0:.0f} ms at the start, so the next step would need "
+                f"{d.get('users_needed') or 0:,.0f} users at once")
+    p95 = f", p95 {d['p95_ms']:.0f} ms" if d.get("p95_ms") is not None else ""
+    fail = f"{d['fail_pct']:.2f} % server errors" if d.get("fail_pct") is not None else "no data"
+    return fail + p95
 
 
 class Keeper:

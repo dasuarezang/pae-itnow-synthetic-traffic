@@ -16,6 +16,8 @@ import html
 import json
 from pathlib import Path
 
+from .stresscontrol import break_cause
+
 # (key, what a person reads, numerator, denominator or None, threshold, whose)
 RESOURCES = [
     ("app_cpu", "CPU of the application", "app_cpu_cores", "app_cpu_limit_cores", 0.9, "server"),
@@ -96,7 +98,8 @@ def analyse(folder: Path) -> dict | None:
         r["at_s"] = round(r["first_at"] - t0, 1) if r["first_at"] is not None and t0 is not None else None
         r["at_level"] = _step_at(steps, auto, r["first_at"])
     server = [r for r in resources if r["whose"] == "server" and r["first_at"] is not None]
-    gen = next((r for r in resources if r["whose"] == "generator" and r["first_at"] is not None), None)
+    gen = min((r for r in resources if r["whose"] == "generator" and r["first_at"] is not None),
+              key=lambda r: r["first_at"], default=None)
     report = {
         "run": stress.get("run"), "scenario": stress.get("scenario"), "mode": stress.get("mode"), "x1": stress.get("x1"),
         "outcome": (auto or {}).get("outcome") or ("stopped" if auto else "manual"),
@@ -117,12 +120,13 @@ def verdict(report: dict) -> str:
     where = (f" First to saturate: {first['label'].lower()}"
              + (f" at x{first['at_level']:g}" if first.get("at_level") is not None else "") + ".") if first else ""
     if report.get("generator_first"):
-        where += (" A load generator ran out of CPU before that: the load it sent may be less than asked for, "
-                  "so read these figures with care.")
+        where += (" A load generator ran out of CPU" + (" before that" if first else "")
+                  + ": the load it sent may be less than asked for, so read these figures with care.")
     if report["outcome"] == "break":
         healthy = d.get("last_healthy_level")
         return (f"The server broke at x{d.get('level', 0):g} of the normal traffic"
                 + (f" ({d['requested_rps']:.1f} req/s asked for)" if d.get("requested_rps") is not None else "")
+                + f": {break_cause(d)}"
                 + (f"; last healthy step x{healthy:g}" if healthy is not None else "") + "." + where)
     if report["outcome"] == "generator_limit":
         return (f"The load generators were the limit: the server was still healthy at x{d.get('level', 0):g}, and "

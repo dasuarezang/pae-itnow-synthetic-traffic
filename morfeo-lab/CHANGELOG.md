@@ -9,10 +9,14 @@
   runs inside the control panel, so it goes on without the terminal; the panel shows the current step, the time to
   the next one and every step so far, and can **pause**, **go back a step** and change the step and the hold live.
   Moving a slider hands the load over to the person.
-- **Breaking point**: more than `--max-error-pct` % server errors (5) or a p95 above `--max-p95-ms` (the p95
-  objective of the application) for 10 s in a row. Before each step the autopilot checks that the users it needs at
-  once (Little's law with the sessions of the logs) fit in the threads of the generators: if not, it stops there and
-  says the **generators are the limit**, not the server. Either way the lab stops the test by itself.
+- The first step starts with the **first requests that arrive**, and a step only counts the seconds with figures:
+  while the generators start, or if Prometheus does not answer, the staircase waits instead of climbing blind.
+- **Breaking point**: more than `--max-error-pct` % server errors (5), a p95 above `--max-p95-ms` (the p95
+  objective of the application), or no answer at all while the generators are sending, for 10 s in a row. Before
+  each step the autopilot checks that the users it needs at once (Little's law: the sessions of the logs, their think
+  time plus the measured answer time of their requests) fit in 90 % of the threads of the generators: if not, it
+  stops there and says the **generators are the limit**, not the server. A first step that already does not fit is
+  refused. Either way the lab stops the test by itself, and keeps asking until the scenario takes the stop.
 - **Breaking-point report** (`breaking-point.html` and `.json` in the scenario folder, and a summary in the
   terminal): where it broke and at how much traffic, the last healthy step, every step with what was asked for and
   what arrived, and **what saturated first** (CPU, memory, JVM heap and GC, Tomcat threads, HikariCP, the database,
