@@ -266,6 +266,27 @@ Cómo leerlo:
 En la misma prueba, con WSL limitado a 12 GB, el PC estuvo en torno al 35 %
 de memoria (64 GB de RAM).
 
+### Prueba de estrés: subir la carga a mano hasta que el servidor pete
+
+Con un plan especial, el lab deja regular la carga en vivo desde un panel con sliders. Primero el plan, en la
+terminal de `morfeo-python` (el venv activado):
+
+```powershell
+morfeo jmeter build\profile.json build\endpoints.json --requests build\requests.csv --mode live -o ..\morfeo-lab\scenarios\estres-vivo.jmx
+```
+
+Dice qué es x1: el tráfico normal de tus logs (sesiones por hora, req/s y clientes por hora). Luego, en la terminal
+del lab:
+
+```powershell
+python -m morfeo_lab stress scenarios\estres-vivo.jmx --generators 1
+```
+
+Abre el panel (`http://localhost:7073`, o el botón azul **Stress control** de Grafana). El slider de arriba
+multiplica todo el tráfico manteniendo el reparto de los logs; cada fila de la tabla añade carga solo a ese
+endpoint. Para forzar solo uno desde el principio: `--endpoint retirada`. Mira en Grafana (vista **Server**) qué
+se satura primero. Para acabar: **Stop the test** o Ctrl+C.
+
 ## 7. Ver los resultados y Grafana
 
 ```powershell
