@@ -305,6 +305,10 @@ def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, 
     if auto:
         mode = "auto-endpoint" if index is not None else "auto"
         auto = {**auto, "target": index if index is not None else "global"}
+        session_s = vivo.get("sesion_s") or 0
+        if auto["hold_s"] < session_s:
+            warn(f"--hold {auto['hold_s']:g} s is shorter than a normal session of the logs ({session_s:.0f} s): the "
+                 "requests of a step are still growing when it ends, so its figures are not its steady state")
     props = {**properties, "control_url": stresscontrol.control_url(lab)}
     return run(lab, [str(files[0])], target=target, generators=generators, tag=tag or "stress", reset=True, fresh=False,
                keep_job=keep_job, open_page=open_page, baseline=None, jmeter_report=jmeter_report, properties=props,

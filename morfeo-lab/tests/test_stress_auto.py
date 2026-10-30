@@ -27,7 +27,7 @@ def auto_panel(**auto):
     clock = Clock()
     c = script.Control(None, clock=clock)
     c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 1.0, "endpoints": {},
-                 "auto": {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0, "max_p95_ms": 300, **auto}})
+                 "threads": 1000, "auto": {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0, "max_p95_ms": 300, **auto}})
     return c, clock
 
 
@@ -77,11 +77,21 @@ class Autopilot(unittest.TestCase):
         self.assertIsNone(c.tick(lambda run, scenario: {"rps": 1.0, "fail_pct": 50.0, "p95_ms": 10.0}))
 
     def test_the_generators_as_the_limit_are_not_a_break(self):
-        c, clock = auto_panel()
+        # 1000 threads; at xL the sessions need 0.01 x L x 60 users at once: x1666 fits, x1666.5 does not
+        c, clock = auto_panel(start=1600, step=66.5)
         clock.t += 61
-        short = lambda run, scenario: {"rps": c._requested_rps() * 0.5, "fail_pct": 0.0, "p95_ms": 10.0}
-        self.assertEqual(c.tick(short), "generator_limit")
-        self.assertEqual(c.auto["outcome"], "generator_limit")
+        self.assertIsNone(c.tick(healthy(c)))              # x1666.5 needs 999.9 users: it fits
+        clock.t += 61
+        self.assertEqual(c.tick(healthy(c)), "generator_limit")
+        d = c.auto["detail"]
+        self.assertEqual((c.auto["level"], d["next_level"], d["threads"]), (1666.5, 1733.0, 1000))
+        self.assertGreater(d["users_needed"], 1000)
+        self.assertEqual(c.state()["global"], 1666.5)    # it never asks for more than the generators can send
+        slow = auto_panel()[0]
+        clock2 = slow.clock
+        clock2.t += 61
+        late = lambda run, scenario: {"rps": 0.0001, "fail_pct": 0.0, "p95_ms": 10.0}   # requests still ramping up
+        self.assertIsNone(slow.tick(late))                 # not a limit: the next step fits in the threads
 
     def test_one_endpoint_alone(self):
         c, clock = auto_panel(target=1, start=10, step=10)
@@ -145,7 +155,8 @@ class LabSide(unittest.TestCase):
     def test_the_keeper_stops_the_test_once_at_the_end_of_the_staircase(self):
         c, clock = auto_panel()
         clock.t += 61
-        c.tick(lambda run, scenario: {"rps": 0.0001, "fail_pct": 0.0, "p95_ms": 1.0})   # generator limit
+        c.auto["level"] = 1700   # the next step would need more users than the 1000 threads
+        c.tick(healthy(c))
         st = json.loads(json.dumps(c.status()))
         stops = []
         cfg = dict(vivo=VIVO, run_id="r1", scenario="s", mode="auto", global_mult=1.0, endpoints={}, threads=1000)

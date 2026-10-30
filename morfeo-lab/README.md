@@ -141,7 +141,8 @@ morfeo-lab open                        # open the results page of the last run
    control panel (`http://localhost:7073`, the blue **Stress control** button in Grafana). x1 is the normal traffic
    of the logs; a global slider multiplies it keeping the share of every endpoint, and one slider per endpoint forces
    that endpoint alone (`--endpoint 'POST /api/retirada'` starts with only it). There is no upper limit: push it until
-   the server breaks. The application needs `dependencies.postgres.stress_seed_sql` ([docs/TARGETS.md](docs/TARGETS.md)).
+   the server breaks. With `--auto` it climbs by itself (`--start`, `--step`, `--hold`) until the server breaks or the
+   generators are the limit, and writes `breaking-point.html`: where it broke and what saturated first. The application needs `dependencies.postgres.stress_seed_sql` ([docs/TARGETS.md](docs/TARGETS.md)).
 5. **`open`** shows the results; `open grafana` the live dashboards. `report <folder>` rebuilds the pages from the raw
    data (for instance after changing the objectives), and `compare <run> <run>` puts two runs side by side.
 
