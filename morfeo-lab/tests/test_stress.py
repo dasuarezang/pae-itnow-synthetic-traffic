@@ -83,6 +83,18 @@ class Control(unittest.TestCase):
         self.assertTrue(st["accounts"]["reused"])          # 80000 active clients, 40000 accounts
         self.assertTrue(st["generator_limit"])             # 1200 users requested, 1000 threads
 
+    def test_a_restart_during_a_test_goes_on_where_it_was(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = str(Path(tmp) / "control.json")
+            c = script.Control(None, state_file=f)
+            c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "global": 1.0})
+            for i in range(60):
+                c.set({"global": i + 2})
+            again = script.Control(None, state_file=f)   # a new container with the same emptyDir
+            self.assertEqual((again.state()["running"], again.state()["global"]), (True, 61.0))
+            self.assertEqual(len(again.all_changes()), 61)   # every move, not only the last 50 of the page
+            self.assertEqual(again.all_changes()[0]["by"], "lab")
+
     def test_grafana_gets_the_multipliers(self):
         c = configured()
         c.set({"endpoints": {"1": 3}})
@@ -118,6 +130,9 @@ class Panel(unittest.TestCase):
         code, body = self.call("/")
         self.assertIn("Stress control", body)
         self.assertIn("/api/set", body)
+
+    def test_another_name_for_this_machine_cannot_move_them(self):   # DNS rebinding
+        self.assertEqual(self.call("/api/set", {"global": 9}, {"Host": "evil.example:7073"})[0], 403)
 
     def test_only_the_panel_itself_moves_the_sliders(self):
         self.assertEqual(self.call("/api/set", {"global": 9}, {"Sec-Fetch-Site": "cross-site"})[0], 403)
@@ -200,6 +215,47 @@ class Lab(unittest.TestCase):
                 run_mod.stress(LAB, str(plan), endpoint="retirada", **kw)
                 st = run.call_args.kwargs["stress"]
                 self.assertEqual((st["mode"], st["global"], st["endpoints"]), ("endpoint", 0.0, {1: 1.0}))
+
+
+class Keeper(unittest.TestCase):
+    def test_a_panel_that_comes_back_empty_is_configured_again(self):
+        cfg = dict(vivo=VIVO, run_id="r1", scenario="s", mode="manual", global_mult=1.0, endpoints={}, threads=1000)
+        # the real shape of /api/status: the panel's rows, not the dict of /state
+        live = script.Control(None)
+        live.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "global": 300.0, "endpoints": {"1": 50.0}})
+        live = json.loads(json.dumps(live.status()))
+        history = [{"by": "lab"}, {"by": "panel"}]
+        answers = {"/api/status": live, "/api/changes": history}
+        with mock.patch.object(stresscontrol, "status", side_effect=lambda lab, kube, path="/api/status": answers[path]), \
+                mock.patch.object(stresscontrol, "configure") as configure:
+            k = stresscontrol.Keeper(LAB, mock.Mock(), **cfg)
+            k.check()
+            configure.assert_not_called()
+            answers["/api/status"] = {"configured": False, "running": False}   # a new pod
+            k.check()
+        kw = configure.call_args.kwargs
+        self.assertEqual((kw["global_mult"], kw["endpoints"], kw["changes"], kw["run_id"]), (300.0, {1: 50.0}, history, "r1"))
+        self.assertEqual(k.restored, 1)
+
+
+class Guards(unittest.TestCase):
+    def test_run_refuses_a_stress_plan(self):
+        from morfeo_lab import run as run_mod
+        with mock.patch.object(run_mod, "prepare", return_value=(mock.Mock(), mock.Mock())), \
+                mock.patch.object(run_mod, "expand_scenarios", return_value=[Path("estres.jmx")]), \
+                mock.patch.object(run_mod.stresscontrol, "is_live", return_value=True):
+            with self.assertRaises(LabError) as cm:
+                run_mod.run(LAB, ["estres.jmx"], target=None, generators=None, tag=None, reset=True, fresh=False,
+                            keep_job=False, open_page=False, baseline=None, jmeter_report=False, properties={})
+        self.assertIn("morfeo-lab stress", str(cm.exception).replace("python -m morfeo_lab", "morfeo-lab"))
+
+    def test_stress_does_not_let_the_account_prefixes_drift(self):
+        from morfeo_lab import run as run_mod
+        with mock.patch.object(run_mod.stresscontrol, "live_section", return_value=VIVO), \
+                mock.patch.object(run_mod, "expand_scenarios", return_value=[Path("estres.jmx")]):
+            with self.assertRaises(LabError):
+                run_mod.stress(LAB, "estres.jmx", target=None, generators=None, tag=None, endpoint=None, keep_job=False,
+                               open_page=False, jmeter_report=False, properties={"pool_prefix": "x"}, autostop=False)
 
 
 class Grafana(unittest.TestCase):

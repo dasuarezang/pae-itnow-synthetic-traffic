@@ -6,6 +6,7 @@ when the terminal that runs the test is gone. `morfeo-lab up` mounts this file f
     GET  /                 the panel: a global slider and one per endpoint, with live figures
     GET  /state            the multipliers, for the plan in the generators (read every 2 s)
     GET  /api/status       everything the panel shows
+    GET  /api/changes      every move of the sliders since the test started (the lab keeps them with the results)
     POST /api/set          {"global": x, "endpoints": {"<i>": x}}: the panel moves a slider
     POST /api/configure    the lab starts a stress test (the normal traffic of the plan, the run, the generators)
     POST /api/idle         the lab ends it: no load until the next one
@@ -17,6 +18,9 @@ Markov chain, so the share of every endpoint stays the one of the logs; the one 
 call that endpoint, at the pace the logs give after it. A slider change is a POST of the panel's own page; another
 website (`Sec-Fetch-Site: cross-site`) cannot move them, and kind publishes the port on 127.0.0.1 only. Only the
 standard library: the generator image has Python and nothing else is needed.
+
+The state is saved to a file (STATE_FILE, an emptyDir) after every change and read back on start: if the container
+restarts during a test, the load and the history go on where they were.
 """
 from __future__ import annotations
 
@@ -35,8 +39,8 @@ FAILURES = 'result=~"server_5xx|network|assertion"'
 
 
 class Control:
-    def __init__(self, prometheus: str | None, clock=time.time):
-        self.prometheus, self.clock = prometheus, clock
+    def __init__(self, prometheus: str | None, clock=time.time, state_file: str | None = None):
+        self.prometheus, self.clock, self.state_file = prometheus, clock, state_file
         self.lock = threading.Lock()
         self.config: dict | None = None      # what the lab sent with /api/configure
         self.global_mult = 0.0
@@ -44,6 +48,30 @@ class Control:
         self.version = 0
         self.changes: list[dict] = []        # every move of a slider, for the results of the test
         self.running = False
+        self._load()
+
+    def _load(self):
+        if not self.state_file or not os.path.exists(self.state_file):
+            return
+        try:
+            with open(self.state_file, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.config, self.running = saved.get("config"), bool(saved.get("running"))
+            self.global_mult = float(saved.get("global", 0.0))
+            self.endpoints = {int(k): float(v) for k, v in (saved.get("endpoints") or {}).items()}
+            self.version, self.changes = int(saved.get("version", 0)), list(saved.get("changes") or [])
+        except (OSError, ValueError, TypeError):
+            pass   # a broken file: start empty
+
+    def _save(self):
+        if not self.state_file:
+            return
+        tmp = self.state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"config": self.config, "running": self.running, "global": self.global_mult,
+                       "endpoints": {str(k): v for k, v in self.endpoints.items()}, "version": self.version,
+                       "changes": self.changes}, fh)
+        os.replace(tmp, self.state_file)
 
     # ---------------------------------------------------------------- the lab
     def configure(self, cfg: dict) -> dict:
@@ -55,7 +83,7 @@ class Control:
             self.global_mult = _mult(cfg.get("global", 1.0))
             self.endpoints = {int(k): _mult(v) for k, v in (cfg.get("endpoints") or {}).items()}
             self.running = True
-            self.changes = []
+            self.changes = list(cfg.get("changes") or [])   # the lab restoring a panel that lost its state
             self._changed("lab")
             return self._state()
 
@@ -86,6 +114,11 @@ class Control:
         self.version += 1
         self.changes.append({"t": round(self.clock(), 3), "by": by, "global": self.global_mult,
                              "endpoints": {str(k): v for k, v in sorted(self.endpoints.items()) if v}})
+        self._save()
+
+    def all_changes(self) -> list[dict]:
+        with self.lock:
+            return list(self.changes)
 
     def _state(self) -> dict:
         return {"version": self.version, "running": self.running, "global": self.global_mult,
@@ -317,8 +350,11 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw or b"{}")
 
     def _trusted(self) -> bool:
-        """The panel's own page (same origin) or a tool without browser headers (the lab, curl). Never another
-        website."""
+        """The panel's own page (same origin) or a tool without browser headers (the lab, curl), addressed by a name
+        of this machine or of the service (no DNS rebinding). Never another website."""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        if host not in ("localhost", "127.0.0.1", "::1") and not host.startswith("stress-control"):
+            return False
         return (self.headers.get("Sec-Fetch-Site") or "none").lower() in ("same-origin", "none")
 
     def do_GET(self):
@@ -329,6 +365,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, self.control.state())
         elif path == "/api/status":
             self._json(200, self.control.status())
+        elif path == "/api/changes":
+            self._json(200, self.control.all_changes())
         elif path == "/metrics":
             self._send(200, self.control.metrics().encode(), "text/plain; version=0.0.4")
         elif path in ("/", "/stress"):
@@ -364,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    Handler.control = Control(os.environ.get("PROMETHEUS_URL") or None)
+    Handler.control = Control(os.environ.get("PROMETHEUS_URL") or None, state_file=os.environ.get("STATE_FILE") or None)
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
     sys.stderr.write("stresscontrol: ready\n")
     server.serve_forever()

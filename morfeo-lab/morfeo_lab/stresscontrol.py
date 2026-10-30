@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -89,6 +90,14 @@ def live_section(plan: Path) -> dict:
                    "--mode live -o scenarios\\stress.jmx")
 
 
+def is_live(plan: Path) -> bool:
+    try:
+        live_section(plan)
+    except LabError:
+        return False
+    return True
+
+
 def endpoint_index(vivo: dict, name: str) -> int:
     """The endpoint `--endpoint` names, by its id ("POST /api/retirada") or a unique part of it ("retirada")."""
     wanted = " ".join(name.split()).lower()
@@ -135,18 +144,62 @@ def _post(lab: dict, kube: Kube, path: str, body: dict) -> dict:
 
 
 def configure(lab: dict, kube: Kube, *, vivo: dict, run_id: str, scenario: str, mode: str, global_mult: float,
-              endpoints: dict[int, float], threads: int | None) -> dict:
+              endpoints: dict[int, float], threads: int | None, changes: list | None = None) -> dict:
     return _post(lab, kube, "/api/configure", {"vivo": vivo, "run": run_id, "scenario": scenario, "mode": mode,
-                                               "global": global_mult, "endpoints": endpoints, "threads": threads})
+                                               "global": global_mult, "endpoints": endpoints, "threads": threads,
+                                               "changes": changes or []})
+
+
+class Keeper:
+    """Keeps the panel configured while a test runs. A panel that comes back empty (a new pod: the eviction of its
+    node, `up` run again) is configured again with the last multipliers and the whole history the lab saw. The
+    generators keep the last multipliers meanwhile, so the load does not stop."""
+    EVERY_S = 10
+
+    def __init__(self, lab: dict, kube: Kube, **cfg):
+        self.lab, self.kube, self.cfg = lab, kube, cfg
+        self.seen: tuple[float, dict, list] | None = None
+        self.restored = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "Keeper":
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=30)
+
+    def check(self):
+        st = status(self.lab, self.kube)
+        if not isinstance(st, dict):
+            return
+        if st.get("configured") and st.get("running") and st.get("run") == self.cfg["run_id"]:
+            changes = status(self.lab, self.kube, "/api/changes")
+            # the status lists the endpoints as rows of the panel, each with its multiplier
+            self.seen = (st["global"], {int(r["index"]): r["multiplier"] for r in st["endpoints"] if r.get("multiplier")},
+                         changes if isinstance(changes, list) else [])
+        elif self.seen is not None:
+            g, eps, changes = self.seen
+            configure(self.lab, self.kube, **{**self.cfg, "global_mult": g, "endpoints": eps}, changes=changes)
+            self.restored += 1
+
+    def _run(self):
+        while not self._stop.wait(self.EVERY_S):
+            try:
+                self.check()
+            except Exception:   # never let the keeper break the test
+                pass
 
 
 _GET = ("import sys, urllib.request\n"
         "print(urllib.request.urlopen('http://127.0.0.1:8080' + sys.argv[1], timeout=10).read().decode())\n")
 
 
-def status(lab: dict, kube: Kube) -> dict | None:
+def status(lab: dict, kube: Kube, path: str = "/api/status") -> dict | list | None:
     res = kube.kubectl("exec", "-n", lab["namespaces"]["monitoring"], "deployment/stress-control", "--", "python3",
-                       "-c", _GET, "/api/status", capture=True, quiet=True, check=False, timeout=30)
+                       "-c", _GET, path, capture=True, quiet=True, check=False, timeout=30)
     try:
         return json.loads(res.stdout) if res.returncode == 0 else None
     except json.JSONDecodeError:

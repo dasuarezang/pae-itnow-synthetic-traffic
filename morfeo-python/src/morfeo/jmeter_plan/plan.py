@@ -155,6 +155,11 @@ Random rng = (Random) vars.getObject('morfeo_rng')
 if (rng == null) {
     String servidor = props.getProperty('__jm.D_TG', '').trim()
     long base = Long.parseLong(vars.get('morfeo_semilla').trim()) * 1000003L + Long.parseLong(args[0]) * 10007L + ctx.getThreadNum()
+    // Con varios generadores independientes (el lab), cada uno sortea sesiones distintas y da de alta ids distintos.
+    String generador = props.getProperty('morfeo_generator', '').trim()
+    if (!generador.isEmpty() && servidor.isEmpty()) {
+        servidor = 'g' + generador
+    }
     if (!servidor.isEmpty()) {
         base = base * 1000033L + servidor.hashCode()
         vars.put('morfeo_prefijo', vars.get('morfeo_prefijo') + '_' + servidor.replaceAll('[^A-Za-z0-9]', '-'))
@@ -512,6 +517,7 @@ ALL_SCRIPTS = (
     live.GROOVY_LIVE_ARRIVAL,
     live.GROOVY_LIVE_CONTROL,
     live.GROOVY_LIVE_NEXT_STATE,
+    live.GROOVY_LIVE_SUMMARY,
 )
 
 
@@ -1879,6 +1885,9 @@ def render_plan(
 
     if "vivo" in model:
         add_live_group(plan, opts, specs, create_index)
+        post = plan.add(thread_group("tearDown: resumen del modo en vivo", 1, kind="teardown", loops=1, duration_s=None, delay_s=0))
+        post.add(flow_action("Resumen del modo en vivo")).add(
+            jsr223("JSR223PreProcessor", "Llegadas empezadas y descartadas", live.GROOVY_LIVE_SUMMARY))
 
     if groups:
         # tearDown: resumen de llegadas por grupo. No envía peticiones, así que no
@@ -1898,7 +1907,7 @@ def render_plan(
 def live_arrival_script() -> str:
     script = live.GROOVY_LIVE_ARRIVAL.replace("{loader}", GROOVY_LOADER)
     for token, value in (("REFRESCO", live.CONTROL_REFRESH_MS), ("ESPERA_MAX", live.MAX_IDLE_WAIT_MS),
-                         ("RESINCRONIZAR", live.RESYNC_MS)):
+                         ("RESINCRONIZAR", live.RESYNC_MS), ("RESUMEN", live.SUMMARY_MS)):
         script = script.replace(token, f"{value}L")
     return script + live.GROOVY_LIVE_CONTROL + GROOVY_SAMPLE_ROW
 

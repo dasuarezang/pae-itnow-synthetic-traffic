@@ -60,6 +60,15 @@ def test_the_live_plan_has_no_setup_and_one_group_driven_by_the_panel():
     assert plan.pool_filter is None and plan.groups == []
 
 
+def test_each_generator_draws_its_own_sessions_and_ids():
+    # the lab runs independent JMeter processes: morfeo_generator goes into the seed and the prefix of new ids
+    assert "morfeo_generator" in mj.GROOVY_LOADER and "'g' + generador" in mj.GROOVY_LOADER
+
+
+def test_a_panel_that_lost_its_state_does_not_stop_the_load():
+    assert "j.running == false && viejo != null" in live.GROOVY_LIVE_CONTROL
+
+
 def test_live_scripts_have_no_jmeter_variables():
     assert "$" + "{" not in mj.live_arrival_script()
     for script in (live.GROOVY_LIVE_CONTROL, live.GROOVY_LIVE_NEXT_STATE):
@@ -105,6 +114,8 @@ def test_jmeter_only_the_forced_endpoint(tmp_path):
     i = _index(plan, RETIRADA)
     log, rows, _ = run_jmeter(tmp_path, plan.xml, "-Jstress_global=0", f"-Jstress_ep_{i}=20000")
     assert rows and {r["label"] for r in rows} == {RETIRADA}
+    # the generator says how many arrivals it started and how many it had to drop for lack of free threads
+    assert "MORFEO: en vivo:" in log and "descartadas por falta de hilos libres" in log
 
 
 def test_jmeter_sessions_follow_the_chain_and_nothing_runs_at_zero(tmp_path):

@@ -281,7 +281,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force only this endpoint (for example 'POST /api/retirada' or 'retirada'); default: all "
                          "the traffic, with the share of the logs")
     st.add_argument("--application", help="default: the application that is deployed")
-    st.add_argument("--generators", default="auto", help="generators that divide the load; default: auto")
+    st.add_argument("--generators", default="auto",
+                    help="generators that divide the load (each one has the threads of the plan, 1000 by default); "
+                         "auto means 1 here: ask for more when the panel says the generators are the limit")
     st.add_argument("--tag", help="label added to the run name (default: stress)")
     st.add_argument("--prop", action="append", metavar="NAME=VALUE",
                     help="JMeter property passed to every generator (-JNAME=VALUE); repeatable")

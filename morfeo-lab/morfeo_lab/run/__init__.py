@@ -132,6 +132,9 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     scenarios: list[tuple[Scenario, dict | None]] = []
     names: dict[str, Path] = {}
     for f in files:
+        if not stress and stresscontrol.is_live(f):
+            raise LabError(f"{f.name} is a stress plan (morfeo jmeter --mode live): its load is set on the control "
+                           f"panel and its accounts are added by the lab. Run it with: {cmd_name()} stress {f}")
         s = load_scenario(f, installed_plugins=lab["generators"]["jmeter_plugins"],
                           max_duration=parse_duration(lab["generators"]["max_duration"]))
         if s.slug in names:
@@ -174,13 +177,16 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
         if lab["monitoring"]["enabled"] and not prom:
             warn("Prometheus is not responding: the server metrics will not be recorded for this run")
         for i, (s, base) in enumerate(scenarios):
+            keeper = None
             try:
                 if stress:
                     count, _ = choose_generators(s, lab["generators"], generators)
                     threads = stress["vivo"].get("_threads")
-                    stresscontrol.configure(lab, kube, vivo=stress["vivo"], run_id=run_id, scenario=s.slug,
-                                            mode=stress["mode"], global_mult=stress["global"],
-                                            endpoints=stress["endpoints"], threads=count * threads if threads else None)
+                    panel = dict(vivo=stress["vivo"], run_id=run_id, scenario=s.slug, mode=stress["mode"],
+                                 global_mult=stress["global"], endpoints=stress["endpoints"],
+                                 threads=count * threads if threads else None)
+                    stresscontrol.configure(lab, kube, **panel)
+                    keeper = stresscontrol.Keeper(lab, kube, **panel).start()
                     ok(f"Stress control panel: {stresscontrol.panel_url(lab)}   "
                        f"{dim('(sliders: x1 is the normal traffic of the logs)')}")
                 sm = run_scenario(lab, t, s, run_dir, run_id, generators=generators, properties=properties,
@@ -214,6 +220,8 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                 break
             finally:
                 if stress:
+                    if keeper is not None:
+                        keeper.stop()
                     _end_stress(lab, kube, run_dir / s.slug)
     report.write_run_index(run_dir / "index.html", run_id, t.name, summaries)
     report.write_history(lab["_results_dir"])
@@ -250,10 +258,12 @@ def stop_running(lab: dict, reason: str | None = None) -> int:
 def _end_stress(lab: dict, kube: Kube, folder: Path):
     """The moves of the sliders go with the results; the panel goes back to no load."""
     st = stresscontrol.status(lab, kube)
+    changes = stresscontrol.status(lab, kube, "/api/changes")   # every move, not only the last ones the page shows
     stresscontrol.idle(lab, kube)
     if st and st.get("configured"):
         folder.mkdir(parents=True, exist_ok=True)
-        keep = {k: st.get(k) for k in ("run", "scenario", "mode", "x1", "changes", "global", "endpoints")}
+        keep = {k: st.get(k) for k in ("run", "scenario", "mode", "x1", "global", "endpoints")}
+        keep["changes"] = changes if isinstance(changes, list) else st.get("changes")
         (folder / "stress.json").write_text(json.dumps(keep, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -267,6 +277,10 @@ def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, 
     if len(files) != 1:
         raise LabError("morfeo-lab stress runs one plan at a time")
     vivo = stresscontrol.live_section(files[0])
+    fixed = sorted(set(properties) & {"pool_prefix", "rich_prefix", "control_url"})
+    if fixed:
+        raise LabError("--prop " + ", ".join(fixed) + ": the lab sets it for a stress test (the accounts it adds and "
+                       "the panel the plan reads); leave it out")
     if endpoint:
         mode, global_mult, endpoints = "endpoint", 0.0, {stresscontrol.endpoint_index(vivo, endpoint): 1.0}
     else:
