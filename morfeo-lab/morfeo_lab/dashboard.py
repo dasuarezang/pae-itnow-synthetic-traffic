@@ -230,20 +230,27 @@ def timeline(w=24):
 
 # ------------------------------------------------------------------ the dashboard
 STOP_COLOR, KILL_COLOR, HAZARD = "#f9a825", "#d50000", "#ffd600"
+STRESS_COLOR = "#2f7fe0"
 
 
-def controls_panel(stop_url: str, kill_url: str):
-    """The two buttons of a running test, side by side and impossible to confuse:
+def controls_panel(stop_url: str, kill_url: str, stress_url: str = "http://localhost:7073/"):
+    """The buttons of a running test, side by side and impossible to confuse:
+      * Stress control (blue): the control panel of a `morfeo-lab stress` test, with sliders that set the load;
       * Stop the test (amber): the stop page `morfeo-lab run` serves; requests in progress finish and the results are
         kept;
       * KILL JMETER (red, hazard border): the emergency button in the cluster; one click kills the generators at once,
         the load is cut in about a second and the results of the test are lost."""
     # a table: Grafana's HTML sanitiser keeps it (and its alignment), unlike flex or inline-block alignment
-    cell = "width:50%;vertical-align:top;text-align:center;padding:8px 12px;border-radius:8px"
+    cell = "width:33%;vertical-align:top;text-align:center;padding:8px 12px;border-radius:8px"
     button = "display:inline-block;padding:8px 22px;border-radius:6px;text-decoration:none;font-size:16px"
     note = "margin-top:6px;font-size:12px;line-height:1.4"
     content = (
         '<table style="width:100%;border-collapse:separate;border-spacing:10px 0"><tr>'
+        f'<td style="{cell};border:2px solid {STRESS_COLOR}">'
+        f'<a href="{stress_url}" target="_blank" rel="noopener" style="{button};background:{STRESS_COLOR};'
+        'color:#fff;font-weight:600">&#9881;&nbsp; Stress control</a>'
+        f'<div style="{note};opacity:.85">Sliders that set the load of a <code>morfeo-lab stress</code> test, '
+        'from x1 (the normal traffic of the logs) up.</div></td>'
         f'<td style="{cell};border:2px solid {STOP_COLOR}">'
         f'<a href="{stop_url}" target="_blank" rel="noopener" style="{button};background:{STOP_COLOR};'
         'color:#1a1a1a;font-weight:600">&#9632;&nbsp; Stop the test</a>'
@@ -298,7 +305,7 @@ def views(current) -> list[dict]:
                  "dashboard", new_tab=False, carry=True) for uid, slug, name in (SERVER, JMETER)]
 
 
-def dashboard(view, title, panels, prometheus_url, stop_url, kill_page) -> dict:
+def dashboard(view, title, panels, prometheus_url, stop_url, kill_page, stress_url="http://localhost:7073/") -> dict:
     uid, _, _ = view
     return {
         "uid": uid,
@@ -318,6 +325,7 @@ def dashboard(view, title, panels, prometheus_url, stop_url, kill_page) -> dict:
         "links": [*views(view),
                   link("Stop the test", stop_url, "external link"),
                   link("KILL JMeter (emergency)", kill_page, "bolt"),
+                  link("Stress control", stress_url, "external link"),
                   link("Prometheus", prometheus_url, "external link"),
                   link("Alerts", f"{prometheus_url}/alerts", "bolt")],
         "annotations": {"list": [
@@ -336,7 +344,7 @@ def dashboard(view, title, panels, prometheus_url, stop_url, kill_page) -> dict:
 
 
 def build(ns_app: str, prometheus_url: str, stop_url: str = "http://localhost:7071/stop",
-          kill_url: str = "http://localhost:7072/kill") -> dict:
+          kill_url: str = "http://localhost:7072/kill", stress_url: str = "http://localhost:7073/") -> dict:
     """The Server view: how the application answers and what it spends."""
     APP = f'namespace="{ns_app}",container="app"'
     NS_APP = f'namespace="{ns_app}"'
@@ -346,7 +354,7 @@ def build(ns_app: str, prometheus_url: str, stop_url: str = "http://localhost:70
 
     # ============ Overview
     L.row("Overview")
-    L.line([controls_panel(stop_url, f"{kill_url}?now=1")], h=4)
+    L.line([controls_panel(stop_url, f"{kill_url}?now=1", stress_url)], h=4)
     L.line([timeline()], h=6)
     L.line([
         stat("Users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", w=6, decimals=0, color="blue"),
@@ -511,18 +519,19 @@ def build(ns_app: str, prometheus_url: str, stop_url: str = "http://localhost:70
            overrides=[colored("committed", C_OK), colored("rolled back", C_5XX)]),
     ], h=8)
 
-    return dashboard(SERVER, "MORFEO · Server", L.panels, prometheus_url, stop_url, kill_url)
+    return dashboard(SERVER, "MORFEO · Server", L.panels, prometheus_url, stop_url, kill_url, stress_url)
 
 
 def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, generator_memory: int,
-                 stop_url: str = "http://localhost:7071/stop", kill_url: str = "http://localhost:7072/kill") -> dict:
+                 stop_url: str = "http://localhost:7071/stop", kill_url: str = "http://localhost:7072/kill",
+                 stress_url: str = "http://localhost:7073/") -> dict:
     """The JMeter view: the load the generators are injecting, right now, and the generators themselves."""
     GEN = f'namespace="{ns_generators}",container="generator"'
     L = Layout()
 
     # ============ Overview
     L.row("Overview")
-    L.line([controls_panel(stop_url, f"{kill_url}?now=1")], h=4)
+    L.line([controls_panel(stop_url, f"{kill_url}?now=1", stress_url)], h=4)
     L.line([timeline()], h=6)
     L.line([
         stat("Virtual users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", w=5, decimals=0,
@@ -567,6 +576,12 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
            overrides=[colored("sent", C_OK), dashed("requested requests/s", C_OK),
                       dashed("requested arrivals/s", C_OK)]),
     ], h=9)
+    L.line([
+        # only during a `morfeo-lab stress` test: what the sliders of the control panel asked for, and when
+        ts("Stress control: multipliers of the normal traffic (x1 = the logs)",
+           [target(f"max by (endpoint) (morfeo_stress_multiplier{{{S}}})", "{{endpoint}}", "A")],
+           "short", w=24, decimals=2, axis_label="x normal traffic", legend_calcs=["last", "max"], fill=0),
+    ], h=6)
 
     # ============ What is sent
     L.row("What is sent")
@@ -624,7 +639,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
            "bytes", w=12, legend_calcs=["max"], fill=0, overrides=[dashed("limit")]),
     ], h=7)
 
-    return dashboard(JMETER, "MORFEO · JMeter (injected load)", L.panels, prometheus_url, stop_url, kill_url)
+    return dashboard(JMETER, "MORFEO · JMeter (injected load)", L.panels, prometheus_url, stop_url, kill_url, stress_url)
 
 
 def render_all(lab: dict) -> dict[str, str]:
@@ -633,9 +648,10 @@ def render_all(lab: dict) -> dict[str, str]:
     ports = lab["cluster"]["ports"]
     prometheus_url, stop_url = f"http://localhost:{ports['prometheus']}", f"http://localhost:{ports['stop']}/stop"
     kill_url = f"http://localhost:{ports['kill']}/kill"
-    server = build(lab["namespaces"]["app"], prometheus_url, stop_url, kill_url)
+    stress_url = f"http://localhost:{ports['control']}/"
+    server = build(lab["namespaces"]["app"], prometheus_url, stop_url, kill_url, stress_url)
     jmeter = build_jmeter(lab["namespaces"]["generators"], prometheus_url, parse_cpu(gen["cpu"]),
-                          parse_memory(gen["memory"]), stop_url, kill_url)
+                          parse_memory(gen["memory"]), stop_url, kill_url, stress_url)
     return {f"{SERVER[1]}.json": json.dumps(server, indent=2, ensure_ascii=False) + "\n",
             f"{JMETER[1]}.json": json.dumps(jmeter, indent=2, ensure_ascii=False) + "\n"}
 
