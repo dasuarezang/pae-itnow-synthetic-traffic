@@ -1,0 +1,229 @@
+"""The automatic staircase of stress tests: the autopilot of the panel, the lab that stops at its end, the report."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from morfeo_lab import breaking, config, dashboard, stresscontrol
+from morfeo_lab.errors import LabError
+
+from test_stress import VIVO, script
+
+LAB = config.load_lab()
+
+
+class Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def auto_panel(**auto):
+    clock = Clock()
+    c = script.Control(None, clock=clock)
+    c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 1.0, "endpoints": {},
+                 "auto": {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0, "max_p95_ms": 300, **auto}})
+    return c, clock
+
+
+def healthy(c):   # what arrives is what was asked for, fast and without errors
+    return lambda run, scenario: {"rps": c._requested_rps(), "fail_pct": 0.0, "p95_ms": 20.0, "c4xx_pct": 0.0}
+
+
+class Autopilot(unittest.TestCase):
+    def test_steps_every_hold_seconds_and_records_them(self):
+        c, clock = auto_panel()
+        clock.t += 30
+        self.assertIsNone(c.tick(healthy(c)))
+        self.assertEqual(c.state()["global"], 1.0)        # still holding the first step
+        clock.t += 31
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 1.5)        # +0.5 of x1
+        clock.t += 61
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 2.0)
+        self.assertEqual([s["level"] for s in c.auto["steps"]], [1.0, 1.5])
+        self.assertAlmostEqual(c.auto["steps"][1]["requested_rps"], VIVO["rps_x1"] * 1.5)
+
+    def test_breaks_after_ten_seconds_of_server_errors_or_slow_answers(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        c.tick(healthy(c))                                 # x1 healthy, now at x1.5
+        failing = lambda run, scenario: {"rps": 1.0, "fail_pct": 12.0, "p95_ms": 50.0}
+        self.assertIsNone(c.tick(failing))
+        clock.t += 6
+        self.assertIsNone(c.tick(failing))                  # only 6 s
+        clock.t += 5
+        self.assertEqual(c.tick(failing), "break")
+        d = c.auto["detail"]
+        self.assertEqual((d["level"], d["last_healthy_level"], d["fail_pct"]), (1.5, 1.0, 12.0))
+        slow, clock2 = auto_panel()
+        slow_m = lambda run, scenario: {"rps": 1.0, "fail_pct": 0.0, "p95_ms": 900.0}
+        slow.tick(slow_m)
+        clock2.t += 10
+        self.assertEqual(slow.tick(slow_m), "break")      # p95 above the objective
+
+    def test_a_short_spike_does_not_break(self):
+        c, clock = auto_panel()
+        c.tick(lambda run, scenario: {"rps": 1.0, "fail_pct": 50.0, "p95_ms": 10.0})
+        clock.t += 4
+        c.tick(healthy(c))                                  # back to normal: the count starts again
+        clock.t += 8
+        self.assertIsNone(c.tick(lambda run, scenario: {"rps": 1.0, "fail_pct": 50.0, "p95_ms": 10.0}))
+
+    def test_the_generators_as_the_limit_are_not_a_break(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        short = lambda run, scenario: {"rps": c._requested_rps() * 0.5, "fail_pct": 0.0, "p95_ms": 10.0}
+        self.assertEqual(c.tick(short), "generator_limit")
+        self.assertEqual(c.auto["outcome"], "generator_limit")
+
+    def test_one_endpoint_alone(self):
+        c, clock = auto_panel(target=1, start=10, step=10)
+        self.assertEqual((c.state()["global"], c.state()["endpoints"]), (1.0, {"1": 10.0}))
+        clock.t += 61
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["endpoints"]["1"], 20.0)
+
+    def test_pause_back_and_new_step_and_hold(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        c.tick(healthy(c))                                  # x1.5
+        c.auto_action({"action": "pause"})
+        clock.t += 300
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 1.5)        # paused: no new step
+        c.auto_action({"action": "back"})
+        self.assertEqual(c.state()["global"], 1.0)
+        c.auto_action({"action": "resume"})
+        c.auto_action({"action": "set", "step": 2, "hold_s": 30})
+        clock.t += 31
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 3.0)
+        for bad in ({"action": "set", "hold_s": 1}, {"action": "set", "step": 0}, {"action": "jump"}):
+            with self.assertRaises(ValueError):
+                c.auto_action(bad)
+
+    def test_a_slider_hands_the_load_over_to_the_person(self):
+        c, clock = auto_panel()
+        c.set({"global": 40})
+        self.assertEqual((c.auto["active"], c.auto["outcome"]), (False, "manual"))
+        clock.t += 120
+        c.tick(healthy(c))
+        self.assertEqual(c.state()["global"], 40.0)        # the staircase does not touch it any more
+        with self.assertRaises(ValueError):
+            c.auto_action({"action": "pause"})
+
+    def test_grafana_marks_the_steps_and_the_end(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        c.tick(healthy(c))
+        m = c.metrics()
+        self.assertIn('morfeo_stress_step_seconds{run="r1",scenario="s",level="x1"} 1000.000', m)
+        self.assertIn('level="x1.5"} 1061.000', m)
+        c.set({"global": 2})
+        self.assertIn('morfeo_stress_end_seconds{run="r1",scenario="s",outcome="manual",level="x1.5"}', c.metrics())
+        names = {a["name"] for a in json.loads(dashboard.render_all(LAB)["injected-load.json"])["annotations"]["list"]}
+        self.assertTrue({"Stress step", "Stress end"} <= names)
+
+    def test_a_restored_panel_keeps_its_staircase(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        c.tick(healthy(c))
+        state = json.loads(json.dumps(c.status()["auto"]))
+        again = script.Control(None, clock=clock)
+        again.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "global": 1.5, "auto_state": state})
+        self.assertEqual((again.auto["level"], len(again.auto["steps"])), (1.5, 1))
+
+
+class LabSide(unittest.TestCase):
+    def test_the_keeper_stops_the_test_once_at_the_end_of_the_staircase(self):
+        c, clock = auto_panel()
+        clock.t += 61
+        c.tick(lambda run, scenario: {"rps": 0.0001, "fail_pct": 0.0, "p95_ms": 1.0})   # generator limit
+        st = json.loads(json.dumps(c.status()))
+        stops = []
+        cfg = dict(vivo=VIVO, run_id="r1", scenario="s", mode="auto", global_mult=1.0, endpoints={}, threads=1000)
+        with mock.patch.object(stresscontrol, "status", side_effect=lambda lab, kube, path="/api/status":
+                               st if path == "/api/status" else []):
+            k = stresscontrol.Keeper(LAB, mock.Mock(), on_outcome=stops.append, **cfg)
+            k.check()
+            k.check()
+        self.assertEqual(len(stops), 1)
+        self.assertIn("generators are the limit", stresscontrol.outcome_reason(stops[0]))
+
+    def test_the_reason_of_a_break(self):
+        reason = stresscontrol.outcome_reason({"outcome": "break", "level": 7.5, "detail": {
+            "fail_pct": 9.5, "p95_ms": 812.0, "last_healthy_level": 7.0}})
+        self.assertEqual(reason, "Breaking point at x7.5 of the normal traffic: 9.50 % server errors, p95 812 ms; "
+                                 "last healthy step x7")
+
+    def test_stress_auto_starts_where_the_staircase_starts(self):
+        from morfeo_lab import run as run_mod
+        with mock.patch.object(run_mod.stresscontrol, "live_section", return_value=VIVO), \
+                mock.patch.object(run_mod, "expand_scenarios", return_value=[Path("estres.jmx")]), \
+                mock.patch.object(run_mod, "run", return_value=0) as run:
+            kw = {"target": None, "generators": None, "tag": None, "keep_job": False, "open_page": False,
+                  "jmeter_report": False, "properties": {}, "autostop": False}
+            run_mod.stress(LAB, "estres.jmx", endpoint="retirada", auto={"start": 20, "step": 10, "hold_s": 30}, **kw)
+            st = run.call_args.kwargs["stress"]
+            self.assertEqual((st["mode"], st["global"], st["endpoints"], st["auto"]["target"]),
+                             ("auto-endpoint", 0.0, {1: 20.0}, 1))
+            run_mod.stress(LAB, "estres.jmx", endpoint=None, auto={"start": 2, "step": 1, "hold_s": 30}, **kw)
+            st = run.call_args.kwargs["stress"]
+            self.assertEqual((st["mode"], st["global"], st["auto"]["target"]), ("auto", 2.0, "global"))
+
+    def test_staircase_options_need_auto(self):
+        from morfeo_lab import cli
+        args = cli.build_parser().parse_args(["stress", "p.jmx", "--step", "2"])
+        with self.assertRaises(LabError):
+            cli._auto_args(args)
+        args = cli.build_parser().parse_args(["stress", "p.jmx", "--auto", "--hold", "2"])
+        with self.assertRaises(LabError):
+            cli._auto_args(args)
+        args = cli.build_parser().parse_args(["stress", "p.jmx", "--auto"])
+        self.assertEqual(cli._auto_args(args), {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0})
+
+
+class Report(unittest.TestCase):
+    def test_what_saturated_first_and_at_which_step(self):
+        steps = [{"level": 1.0, "start": 1000, "end": 1060, "requested_rps": 5, "rps": 5, "p95_ms": 20, "fail_pct": 0},
+                 {"level": 1.5, "start": 1060, "end": 1120, "requested_rps": 7.5, "rps": 7.4, "p95_ms": 40,
+                  "fail_pct": 0}]
+        stress = {"run": "r1", "scenario": "s", "mode": "auto", "x1": {"rps": 0.05}, "changes": [{"t": 1000}],
+                  "auto": {"outcome": "break", "level": 2.0, "step_started": 1120, "steps": steps, "start": 1, "step": 0.5,
+                           "hold_s": 60, "max_error_pct": 5, "max_p95_ms": 300,
+                           "detail": {"level": 2.0, "requested_rps": 10, "fail_pct": 8, "last_healthy_level": 1.5}}}
+        ts = [1000 + 5 * i for i in range(30)]
+        metrics = {
+            # Tomcat full from t=1070 (during x1.5); the database pool queues from t=1125 (x2); CPU never full
+            "web_threads_busy": [[t, 200 if t >= 1070 else 50] for t in ts], "web_threads_max": [[t, 200] for t in ts],
+            "db_pool_waiting": [[t, 3 if t >= 1125 else 0] for t in ts],
+            "app_cpu_cores": [[t, 0.5] for t in ts], "app_cpu_limit_cores": [[t, 1.0] for t in ts],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "stress.json").write_text(json.dumps(stress), encoding="utf-8")
+            (folder / "app-metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+            report = breaking.analyse(folder)
+            self.assertEqual([r["key"] for r in report["resources"]], ["web_threads", "db_pool_wait", "app_cpu"])
+            first = report["first_saturated"]
+            self.assertEqual((first["key"], first["at_s"], first["at_level"]), ("web_threads", 70.0, 1.5))
+            self.assertEqual(report["resources"][1]["at_level"], 2.0)   # the step still running when it broke
+            self.assertIsNone(report["resources"][2]["first_at"])        # CPU never reached 90 %
+            v = breaking.verdict(report)
+            self.assertIn("The server broke at x2", v)
+            self.assertIn("last healthy step x1.5", v)
+            self.assertIn("web threads (tomcat) at x1.5", v)
+            page = (folder / "breaking-point.html").read_text(encoding="utf-8")
+            self.assertIn("What saturated first", page)
+            self.assertTrue((folder / "breaking-point.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

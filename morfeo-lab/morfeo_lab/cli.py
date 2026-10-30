@@ -120,7 +120,23 @@ def cmd_stress(lab, args):
     return stress(lab, args.plan, target=args.application, generators=_generators_arg(args.generators), tag=args.tag,
                   endpoint=args.endpoint, keep_job=args.keep_job, open_page=args.open,
                   jmeter_report=not args.no_jmeter_report, properties=parse_properties(args.prop),
-                  autostop=args.autostop)
+                  autostop=args.autostop, auto=_auto_args(args))
+
+
+def _auto_args(args) -> dict | None:
+    if not args.auto:
+        for flag in ("start", "step", "hold", "max_error_pct", "max_p95_ms"):
+            if getattr(args, flag) is not None:
+                raise LabError(f"--{flag.replace('_', '-')} is an option of the automatic staircase: add --auto")
+        return None
+    auto = {"start": 1.0 if args.start is None else args.start, "step": 0.5 if args.step is None else args.step,
+            "hold_s": 60 if args.hold is None else args.hold,
+            "max_error_pct": 5.0 if args.max_error_pct is None else args.max_error_pct}
+    if args.max_p95_ms is not None:
+        auto["max_p95_ms"] = args.max_p95_ms
+    if auto["start"] < 0 or auto["step"] <= 0 or not 5 <= auto["hold_s"] <= 3600:
+        raise LabError("--start must be 0 or more, --step more than 0 and --hold between 5 and 3600 seconds")
+    return auto
 
 
 def cmd_stop(lab, args):
@@ -287,6 +303,16 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--tag", help="label added to the run name (default: stress)")
     st.add_argument("--prop", action="append", metavar="NAME=VALUE",
                     help="JMeter property passed to every generator (-JNAME=VALUE); repeatable")
+    st.add_argument("--auto", action="store_true",
+                    help="automatic staircase: from --start, add --step every --hold seconds until the server breaks "
+                         "(the global multiplier, or the one of --endpoint)")
+    st.add_argument("--start", type=float, help="--auto: first step, in x of the normal traffic (1)")
+    st.add_argument("--step", type=float, help="--auto: added at every step, in x of the normal traffic (0.5)")
+    st.add_argument("--hold", type=float, help="--auto: seconds each step lasts (60)")
+    st.add_argument("--max-error-pct", type=float,
+                    help="--auto: the server breaks above this %% of server errors for 10 s (5)")
+    st.add_argument("--max-p95-ms", type=float,
+                    help="--auto: ... or above this p95 for 10 s (default: the p95 objective of the application)")
     st.add_argument("--autostop", action="store_true",
                     help="stop the test when the server fails (off by default: the point is to push it)")
     st.add_argument("--keep-job", action="store_true", help="keep the generator pods (debugging)")

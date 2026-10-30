@@ -28,13 +28,13 @@ from ..units import num, parse_duration
 
 BY_TEXT = {"autostop": "stopped automatically", "terminal": "stopped with morfeo-lab stop",
            "grafana": "stopped from the stop page (Grafana)", "ctrl_c": "stopped with Ctrl+C",
-           "time_limit": "stopped at the lab time limit"}
+           "time_limit": "stopped at the lab time limit", "stress": "stopped by the automatic staircase"}
 BY_HAND = ("ctrl_c", "terminal", "grafana")   # a person stopped it: the rest of the run is skipped too
 
 
 @dataclass
 class StopRequest:
-    by: str                                # autostop | terminal | grafana | ctrl_c | time_limit
+    by: str                                # autostop | terminal | grafana | ctrl_c | time_limit | stress
     reason: str                            # one sentence a person reads
     at: float = field(default_factory=time.time)
     endpoint: str | None = None            # autostop: the endpoint with most server errors in the window
