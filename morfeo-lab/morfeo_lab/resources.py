@@ -45,7 +45,20 @@ HEADER = ("# CPU and memory chosen on this machine with `morfeo-lab resources` (
 
 
 # ------------------------------------------------------------------ .wslconfig (Docker Desktop with WSL 2)
+# Inside the MORFEO image on Windows, morfeo.ps1 mounts %USERPROFILE%\.wslconfig and says so (MORFEO_HOST_OS,
+# MORFEO_WSLCONFIG, MORFEO_HOST_CPUS): the container is Linux, but the machine whose Docker it sets is Windows.
+def windows_host() -> bool:
+    return os.name == "nt" or os.environ.get("MORFEO_HOST_OS") == "windows"
+
+
+def host_cpus() -> int | None:
+    value = os.environ.get("MORFEO_HOST_CPUS", "")
+    return int(value) if value.isdigit() else os.cpu_count()
+
+
 def wslconfig_path() -> Path:
+    if os.environ.get("MORFEO_WSLCONFIG"):
+        return Path(os.environ["MORFEO_WSLCONFIG"])
     return Path(os.environ.get("USERPROFILE") or Path.home()) / ".wslconfig"
 
 
@@ -231,7 +244,7 @@ def show(lab: dict, app: str | None, changed: set[str]):
         kv("Now", f"{num(docker_bytes / GIB, 1)} GB, {docker_cpus or '?'} CPUs")
     else:
         kv("Now", "Docker is not running: cannot check that the lab fits")
-    if os.name == "nt":
+    if windows_host():
         w = read_wslconfig()
         kv(".wslconfig", ", ".join(f"{k}={v}" for k, v in w.items()) or "not set (WSL takes half of the memory)")
     for note in capacity(lab, t, docker_bytes, docker_cpus):
@@ -278,14 +291,16 @@ def command(lab: dict, args) -> int:
 
 
 def _set_docker(memory: str | None, cpus: int | None):
-    if os.name != "nt":
+    if not windows_host():
         raise LabError("--docker-memory and --docker-cpus set WSL 2, on Windows. Elsewhere: Docker Desktop → Settings "
                        "→ Resources (macOS), or Docker Engine already uses the whole machine (Linux)")
-    if cpus is not None and not 1 <= cpus <= (os.cpu_count() or cpus):
-        raise LabError(f"--docker-cpus must be from 1 to {os.cpu_count()} (the CPUs of this machine)")
+    most = host_cpus()
+    if cpus is not None and not 1 <= cpus <= (most or cpus):
+        raise LabError(f"--docker-cpus must be from 1 to {most} (the CPUs of this machine)")
     value = docker_memory_arg(memory) if memory is not None else None
     p = wslconfig_path()
     before = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
-    p.write_text(set_wslconfig(before, value, cpus), encoding="utf-8")
-    ok(f"Saved in {p}: " + ", ".join(x for x in (value and f"memory={value}", cpus and f"processors={cpus}") if x))
+    p.write_text(set_wslconfig(before, value, cpus), encoding="utf-8")   # in place: inside the image it is a bind mount
+    shown = r"%USERPROFILE%\.wslconfig" if os.environ.get("MORFEO_WSLCONFIG") else str(p)
+    ok(f"Saved in {shown}: " + ", ".join(x for x in (value and f"memory={value}", cpus and f"processors={cpus}") if x))
     warn("This limit is for all of WSL 2 (Docker Desktop and any Linux you have in WSL), not only the lab")

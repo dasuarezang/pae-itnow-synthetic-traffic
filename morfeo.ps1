@@ -103,13 +103,22 @@ if ($IsLabRun) {
     $Ports = @("-p", "127.0.0.1:${Stop}:${Stop}")
 }
 $Name = if ($IsLabRun) { "morfeo-" + $Rest[1] } else { $null }
+# `lab resources` shows and sets the memory and CPUs of Docker (WSL 2) in %USERPROFILE%\.wslconfig: the container is
+# Linux, so it is told the machine is Windows and gets that one file (an empty one is the same as none for WSL)
+$HostOpts = @()
+if ($Rest.Count -ge 2 -and $Rest[0] -in @("lab", "morfeo-lab") -and $Rest[1] -eq "resources") {
+    $Wsl = Join-Path $env:USERPROFILE ".wslconfig"
+    if (-not (Test-Path $Wsl)) { New-Item -ItemType File -Path $Wsl | Out-Null }
+    $HostOpts = @("-v", "${Wsl}:/host/.wslconfig", "-e", "MORFEO_HOST_OS=windows", "-e", "MORFEO_WSLCONFIG=/host/.wslconfig",
+              "-e", "MORFEO_HOST_CPUS=$([Environment]::ProcessorCount)")
+}
 $Off = [TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now)
 $Tz = "LOCAL{0}{1:00}:{2:00}" -f $(if ($Off -lt [TimeSpan]::Zero) { "+" } else { "-" }), [Math]::Abs($Off.Hours), [Math]::Abs($Off.Minutes)
 $Tty = if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { @("-i") } else { @("-it") }
 
 $Run = @("run", "--rm") + $Tty + @("--network", "kind", "-v", "/var/run/docker.sock:/var/run/docker.sock") + $Mounts +
        @("-w", $WorkDir, "-e", "MORFEO_CMD=$Launcher lab", "-e", "TZ=$Tz") +
-       $(if ($env:NO_COLOR) { @("-e", "NO_COLOR=1") } else { @() }) + $Ports +
+       $(if ($env:NO_COLOR) { @("-e", "NO_COLOR=1") } else { @() }) + $Ports + $HostOpts +
        $(if ($Name) { @("--name", $Name) } else { @() }) + @($Image) + $Rest
 & docker @Run
 exit $LASTEXITCODE
