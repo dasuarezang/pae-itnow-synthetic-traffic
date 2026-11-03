@@ -26,6 +26,10 @@ sus usuarios.
 > **Demo (10 minutos) en el lab con Docker, Kubernetes y Grafana:** seguid
 > [morfeo-lab/TUTORIAL.md](morfeo-lab/TUTORIAL.md). Solo hay una instancia
 > del servidor (bank-api), que recibe todas las peticiones de JMeter.
+>
+> **En Linux** (un servidor, un PC o la terminal de Ubuntu dentro de WSL): las
+> dos guías, con comandos de bash, están en [LINUX.md](LINUX.md). El código es
+> el mismo.
 
 Este README describe la **parte Java**. El detalle de cada módulo está en su
 propio README.
@@ -73,6 +77,7 @@ visto con vuestros ojos que:
 
 Tiempo estimado: 1 hora, casi todo descargas. Todos los comandos son de
 **PowerShell** (no CMD). Donde un paso depende del anterior, se dice.
+En Linux, la misma comprobación está en [LINUX.md](LINUX.md), paso 3.
 
 > Las rutas de ejemplo usan `$HOME` (`C:\Users\<vuestro usuario>`). Las
 > herramientas descargadas a mano van a `$HOME\tools` y los resultados de la

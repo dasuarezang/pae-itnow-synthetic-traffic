@@ -4,7 +4,9 @@ Guía paso a paso, desde un Windows 10/11, para comprobar por vuestra cuenta que
 un plan `.jmx` generado por el bloque Python (`morfeo-python`) se ejecuta en el
 lab y se ve en Grafana. Es lo que se enseña en la demo.
 
-Todos los comandos son de **PowerShell**. Tiempo: unos 30 minutos de
+Todos los comandos son de **PowerShell**. En Linux (o en la terminal de Ubuntu
+dentro de WSL), la misma demo con comandos de bash está en
+[../LINUX.md](../LINUX.md), paso 4. Tiempo: unos 30 minutos de
 instalación (con dos o tres reinicios) y unos 15 minutos la primera vez que se
 monta el lab (descarga unos 2 GB). Después, **la prueba de la demo dura 10
 minutos** (paso 4.1).
