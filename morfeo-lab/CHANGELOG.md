@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.5.0
+
+### MORFEO with only Docker, and without the internet
+
+- **The MORFEO tools image** (`docker/` at the root of the repository): Python with the libraries of both modules
+  (pinned), the Docker client, kind and kubectl. The launchers `morfeo.cmd` (Windows) and `./morfeo` (Linux, macOS)
+  run `morfeo …` and `lab …` (this command line) inside it, with the repository mounted and the Docker of the machine:
+  Docker is the only thing a machine needs. Results, state and configuration stay in the repository, as before.
+- **Inside the image** (`MORFEO_CONTAINER=1`, `morfeo_lab/container.py`) the lab joins the `kind` Docker network and
+  reaches the cluster by the names of its nodes: an internal kubeconfig, and Prometheus on its NodePort. The stop page
+  of `run` listens on the container, and the launcher publishes it on 127.0.0.1 of the machine only, so Grafana's
+  Stop button works as before. Hints show the launcher (`MORFEO_CMD`).
+- **`morfeo-lab bundle [--arch amd64,arm64]`** writes `dist/morfeo-offline-<arch>/`: every image MORFEO uses for that
+  architecture (gzipped), the code (`morfeo-src.zip`), the JARs of the applications and `LEEME.txt`. `morfeo load
+  <folder>` (the launchers) puts the images into the Docker of a machine without the internet; from then on `up`,
+  `deploy`, `run` and `stress` find everything there. amd64: Windows and Linux PCs, Intel Macs; arm64: Macs with
+  Apple chips (another architecture than this machine's needs the containerd image store).
+- **Images reach kind nodes without the internet**: with Docker's containerd image store, `kind load` failed on public
+  images ("Could not preload", and the cluster downloaded them itself). The lab now saves and imports only the
+  platform of the nodes.
+- **The state file uses portable paths** (`targets/bank-api.yaml`, relative to the lab), so an application deployed
+  from the machine is found inside the image and the other way round; an older state falls back to the name of the
+  application. The JAR is remembered only when it came from `deploy --jar`.
+
 ## 1.4.0
 
 ### CPU and memory of the lab from the command line

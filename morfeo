@@ -1,0 +1,106 @@
+#!/bin/sh
+# MORFEO with only Docker (Linux and macOS). Runs MORFEO inside the tools image (docker/), with this repository mounted
+# and the Docker of this machine, so nothing else has to be installed: no Python, kind, kubectl, Java or JMeter.
+#
+#   ./morfeo morfeo <command>     the processing block:  ./morfeo morfeo generate --jar app.jar --logs trafico.json --out-dir build
+#   ./morfeo lab <command>        the lab:               ./morfeo lab up   /   ./morfeo lab run scenarios/plan.jmx
+#   ./morfeo load <folder>        load a bundle of morfeo-lab bundle (a machine without the internet)
+#   ./morfeo test                 the tests of both modules
+#   ./morfeo shell                a shell with kubectl, kind and docker
+#
+# Paths: relative ones work as usual. Absolute ones must be inside this repository or the current folder (they are the
+# only folders the container sees).
+set -e
+ROOT=$(cd "$(dirname "$0")" && pwd)
+VERSION=$(tr -d ' \r\n' < "$ROOT/docker/VERSION")
+IMAGE="morfeo/tools:$VERSION"
+if [ "$(pwd)" = "$ROOT" ]; then LAUNCHER="./morfeo"; else LAUNCHER="$ROOT/morfeo"; fi
+
+fail() { printf '  x %s\n' "$*" >&2; exit 2; }
+
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,13p' "$ROOT/morfeo" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 \
+  || fail "Docker is not running (Docker Desktop: open it; Linux: sudo systemctl start docker, and your user in the docker group)."
+
+arch_of() { case "$1" in x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;; *) echo "$1" ;; esac; }
+
+# ---------------------------------------------------------------- load: images of a bundle, without the tools image
+if [ "$1" = "load" ]; then
+  [ -n "$2" ] || fail "Which folder? $LAUNCHER load <folder of morfeo-offline-...>"
+  DIR=$(cd "$2" && pwd)
+  [ -f "$DIR/manifest.json" ] || fail "$DIR has no manifest.json: give the folder morfeo-offline-<arch> that bundle wrote"
+  WANT=$(sed -n 's/.*"arch": *"\([a-z0-9]*\)".*/\1/p' "$DIR/manifest.json" | head -1)
+  MINE=$(arch_of "$(docker info --format '{{.Architecture}}')")
+  [ "$WANT" = "$MINE" ] || fail "This bundle is for $WANT and this machine is $MINE: use the folder morfeo-offline-$MINE"
+  FILES=$(sed -n 's/.*"file": *"\([^"]*\)".*/\1/p' "$DIR/manifest.json")
+  TOTAL=$(printf '%s\n' "$FILES" | wc -l | tr -d ' ')
+  N=0
+  for f in $FILES; do
+    N=$((N + 1))
+    printf '  [%s/%s] %s\n' "$N" "$TOTAL" "$f"
+    docker load -q -i "$DIR/$f" >/dev/null || fail "docker load of $f failed"
+  done
+  printf '  OK %s images loaded. Next: %s lab up\n' "$TOTAL" "$LAUNCHER"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- the tools image
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  echo "  The image $IMAGE is not in Docker: building it (needs the internet, about 2 minutes)."
+  echo "  Without the internet, load a bundle first: $LAUNCHER load <folder>"
+  docker build -t "$IMAGE" "$ROOT/docker" || fail "Could not build $IMAGE"
+fi
+
+# the kind network: the container reaches the cluster by the names of its nodes (morfeo_lab/container.py)
+docker network inspect kind >/dev/null 2>&1 || docker network create kind >/dev/null
+
+# ---------------------------------------------------------------- folders and paths
+CWD=$(pwd)
+case "$CWD/" in
+  "$ROOT"/*) WORKDIR="/work${CWD#"$ROOT"}"; EXTRA="" ;;
+  *) WORKDIR="/cwd"; EXTRA="$CWD:/cwd" ;;
+esac
+# the socket of the Docker of this machine (rootless Docker: DOCKER_HOST=unix:///run/user/<id>/docker.sock)
+case "$DOCKER_HOST" in
+  unix://*) SOCK="${DOCKER_HOST#unix://}" ;;
+  *) SOCK=/var/run/docker.sock ;;
+esac
+
+# absolute paths inside the repository or the current folder become paths of the container
+first=1
+for a in "$@"; do
+  if [ $first = 1 ]; then set --; first=0; fi
+  case "$a" in
+    "$ROOT"/*|"$ROOT") a="/work${a#"$ROOT"}" ;;
+    "$CWD"/*) a="$WORKDIR${a#"$CWD"}" ;;
+  esac
+  set -- "$@" "$a"
+done
+
+PORTS=""
+NAME=""
+if { [ "$1" = "lab" ] || [ "$1" = "morfeo-lab" ]; } && { [ "$2" = "run" ] || [ "$2" = "stress" ]; }; then
+  STOP=$(sed -n 's/^ *stop: *\([0-9]*\).*/\1/p' "$ROOT/morfeo-lab/config/lab.yaml" 2>/dev/null | head -1)
+  PORTS="-p 127.0.0.1:${STOP:-7071}:${STOP:-7071}"   # the stop page of run (Grafana's Stop button), on this machine only
+  NAME="--name morfeo-$2"
+fi
+
+# Linux: run as this user, so that results are not owned by root, with the group of the Docker socket
+USER_OPTS=""
+if [ "$(uname -s)" = "Linux" ]; then
+  USER_OPTS="--user $(id -u):$(id -g) --group-add $(stat -c %g "$SOCK")"
+fi
+TTY="-i"
+[ -t 0 ] && [ -t 1 ] && TTY="-it"
+OFF=$(date +%z)   # +0100 -> POSIX TZ LOCAL-01:00
+SIGN=$(printf '%s' "$OFF" | cut -c1)
+if [ "$SIGN" = "+" ]; then SIGN="-"; else SIGN="+"; fi
+TZV="LOCAL${SIGN}$(printf '%s' "$OFF" | cut -c2-3):$(printf '%s' "$OFF" | cut -c4-5)"
+
+# shellcheck disable=SC2086
+exec docker run --rm $TTY --network kind -v "$SOCK:/var/run/docker.sock" \
+  -v "$ROOT:/work" ${EXTRA:+-v} ${EXTRA:+"$EXTRA"} -w "$WORKDIR" -e "MORFEO_CMD=$LAUNCHER lab" -e "TZ=$TZV" \
+  ${NO_COLOR:+-e NO_COLOR=1} $PORTS $NAME $USER_OPTS "$IMAGE" "$@"

@@ -24,7 +24,10 @@ INSTALL_HINTS = {
 
 
 def cmd_name() -> str:
-    """How the user runs the lab, for hints that can be pasted: .\\morfeo-lab.cmd, ./morfeo-lab, morfeo-lab."""
+    """How the user runs the lab, for hints that can be pasted: .\\morfeo-lab.cmd, ./morfeo-lab, morfeo-lab, or
+    the launcher of the MORFEO image (MORFEO_CMD, for example `.\\morfeo.cmd lab`)."""
+    if os.environ.get("MORFEO_CMD"):
+        return os.environ["MORFEO_CMD"]
     if os.environ.get("MORFEO_LAUNCHER") == "wrapper":
         here = Path.cwd().resolve() == ROOT
         if os.name == "nt":

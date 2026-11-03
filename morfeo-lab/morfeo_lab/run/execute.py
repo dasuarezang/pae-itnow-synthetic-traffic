@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import profiling, state
+from .. import container, profiling, state
 from ..analysis.summary import iso
 from ..cluster import ensure_lab_images
 from ..config import Target, client_properties
@@ -39,14 +39,16 @@ SECRET_NAME = re.compile(r"PASSWORD|SECRET|TOKEN|KEY|CREDENTIAL|PASSPHRASE", re.
 
 @contextlib.contextmanager
 def prometheus(lab: dict, kube: Kube):
-    """A Prometheus client for the run: the NodePort kind publishes on localhost, or a port-forward."""
+    """A Prometheus client for the run: the NodePort kind publishes on localhost (on the node, inside the MORFEO
+    image), or a port-forward."""
     if not lab["monitoring"]["enabled"]:
         yield None
         return
-    p = Prom(f"http://localhost:{lab['cluster']['ports']['prometheus']}")
-    if p.up():
-        yield p
-        return
+    for url in container.prometheus_urls(lab):
+        p = Prom(url)
+        if p.up():
+            yield p
+            return
     with contextlib.ExitStack() as stack:
         prom = None
         try:

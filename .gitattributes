@@ -1,0 +1,3 @@
+# The launchers of MORFEO with only Docker: the shell one runs on Linux and macOS, the cmd one on Windows.
+morfeo text eol=lf
+morfeo.cmd text eol=crlf
