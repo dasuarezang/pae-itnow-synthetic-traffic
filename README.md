@@ -62,8 +62,8 @@ actual.
 
 **Sin internet** (un pendrive): en un PC con internet,
 `.\morfeo.cmd lab bundle --arch amd64,arm64` escribe en `dist/` una carpeta por
-arquitectura con todas las imágenes, el código y el `.jar` de bank-api (unos
-2 GB cada una). `amd64` es para PCs con Windows o Linux y Macs con Intel;
+arquitectura con todas las imágenes, el código y el `.jar` de bank-api (1,2 a
+1,3 GB cada una). `amd64` es para PCs con Windows o Linux y Macs con Intel;
 `arm64`, para Macs con chip Apple. En el otro PC: descomprimir
 `morfeo-src.zip`, `.\morfeo.cmd load <carpeta>` (o `./morfeo load`) y los
 comandos de arriba, que ya no descargan nada. Las instrucciones van en el
