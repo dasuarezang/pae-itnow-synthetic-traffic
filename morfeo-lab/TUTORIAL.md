@@ -201,6 +201,23 @@ con `√` y acabar en **This machine is ready**.
 > `.cmd` llama a `py`/`python` del sistema, que puede no tener las
 > dependencias instaladas.
 
+### 5.1. (Opcional) CPU y memoria del lab
+
+Antes del `up`, o entre pruebas, se puede ver y cambiar lo que usan el servidor,
+su base de datos y cada generador de JMeter:
+
+```powershell
+morfeo-lab resources                                   # qué usa cada uno, de dónde sale y cuántos generadores caben
+morfeo-lab resources --app-cpu 2 --app-memory 2Gi      # el servidor (se aplica en el próximo deploy)
+morfeo-lab resources --gen-memory 4Gi --gen-heap 3g    # cada generador (se aplica en el próximo run o stress)
+morfeo-lab resources --docker-memory 12GB              # la memoria de Docker (WSL 2); después: wsl --shutdown
+morfeo-lab resources --reset                           # volver a lo que dicen los ficheros YAML
+```
+
+Los valores se guardan en `config\resources.yaml`, que es solo de vuestro PC
+(no va a git). El heap de JMeter no puede pasar del 80 % de la memoria del
+generador.
+
 ## 6. Montar el lab, desplegar el servidor y lanzar el plan
 
 ```powershell
