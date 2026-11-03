@@ -1,0 +1,2 @@
+# Everything here runs inside a Linux container: Windows line endings would break the shell script.
+* text eol=lf

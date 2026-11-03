@@ -1,0 +1,10 @@
+# Libraries of the MORFEO tools image, pinned: two machines with the same image run the same code on the same
+# libraries, which is what matters when load tests are compared. Ranges that the code accepts:
+# morfeo-python/pyproject.toml and morfeo-lab/requirements.txt.
+pandas==2.2.3
+numpy==2.2.6
+pyyaml==6.0.2
+jinja2==3.1.6
+# to run the tests of both modules inside the image
+pytest==8.3.5
+jsonschema==4.23.0

@@ -14,6 +14,7 @@ import time
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from . import container
 from .errors import LabError
 from .paths import DEPLOY
 from .shell import cmd_name, out, run
@@ -43,6 +44,7 @@ class Kube:
             self.context = c["context"]
         elif self.provider == "kind":
             self.context = f"kind-{self.cluster}"
+            container.ensure_kubeconfig(lab)   # inside the MORFEO image: reach the cluster through the kind network
         else:
             self.context = out(["kubectl", "config", "current-context"], check=False) or None
 

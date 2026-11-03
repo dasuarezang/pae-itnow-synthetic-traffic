@@ -81,6 +81,11 @@ Docker Desktop on Windows takes its memory from WSL 2; [docs/SETUP.md](docs/SETU
 kind is only needed if the lab creates the cluster; any cluster that `kubectl` can reach also works
 ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)).
 
+**Or only Docker.** The launchers at the root of the repository run this command line inside the MORFEO tools image,
+which brings Python, kubectl and kind: `..\morfeo.cmd lab <command>` on Windows, `../morfeo lab <command>` on Linux and
+macOS. `lab bundle` prepares a folder with every image for a machine without the internet, and `morfeo load <folder>`
+puts it into its Docker. See "MORFEO con solo Docker" in the [README of the repository](../README.md).
+
 ## 4. Install
 
 **Windows (PowerShell)**
@@ -167,6 +172,7 @@ whole lab.
 | `dashboard` | Port-forwards Grafana, Prometheus and the application to `localhost` (clusters other than kind). |
 | `down [--destroy]` | Removes the application and the generators, or the whole lab. |
 | `resources` | Shows or sets the CPU and memory of the application, its database, the generators and Docker (`--app-*`, `--db-*`, `--gen-*`, `--docker-*`, `--reset`). |
+| `bundle [--arch amd64,arm64]` | Every image, the code and the JARs in `dist/morfeo-offline-<arch>/`, for a machine without the internet (`morfeo load <folder>` there). |
 | `deploy <application>` | Deploys `targets/<application>.yaml` (`--jar`, `--replicas`, `--restart`). |
 | `validate [plans]` | Checks plans without a cluster (`--show`, `--json`, `--generators`, `--application`). |
 | `run [plans]` | Runs plans and writes the results (`--no-autostop` to let the server fail without stopping). |

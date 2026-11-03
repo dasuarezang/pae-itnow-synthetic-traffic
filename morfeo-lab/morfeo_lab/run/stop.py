@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .. import container
 from ..units import num, parse_duration
 
 BY_TEXT = {"autostop": "stopped automatically", "terminal": "stopped with morfeo-lab stop",
@@ -129,8 +130,9 @@ class _OwnPortServer(ThreadingHTTPServer):
 
 class StopServer:
     """http://localhost:<port>/stop while `morfeo-lab run` runs: GET shows what is running and a button, POST asks for
-    the stop. It listens on 127.0.0.1 only. GET never stops anything, so a link preview cannot stop a test, and a POST
-    from another web page (another Origin) is refused."""
+    the stop. It listens on 127.0.0.1 only (inside the MORFEO image, on the container, whose port the launcher
+    publishes on 127.0.0.1 of the machine only). GET never stops anything, so a link preview cannot stop a test, and a
+    POST from another web page (another Origin) is refused."""
 
     def __init__(self, port: int):
         self.port = port
@@ -190,7 +192,7 @@ class StopServer:
                 pass
 
         try:
-            self.httpd = _OwnPortServer(("127.0.0.1", self.port), Handler)
+            self.httpd = _OwnPortServer((container.listen_address(), self.port), Handler)
         except OSError:
             return False
         self.httpd.daemon_threads = True

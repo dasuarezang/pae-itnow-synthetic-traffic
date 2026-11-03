@@ -100,7 +100,7 @@ def _application(lab: dict, ref: str | None) -> str | None:
     """The application whose resources are shown or set: the one named, the one deployed, or the only one there is."""
     if ref:
         return load_target(ref, check_files=False).name
-    deployed = state.load(lab).get("target")
+    deployed = state.deployed_ref(state.load(lab))
     if deployed:
         return load_target(deployed, check_files=False).name
     files = target_files()

@@ -1,3 +1,6 @@
+# --- MORFEO sin internet (morfeo-lab bundle): carpetas de varios GB para el pendrive ---
+dist/
+
 # --- backend-java ---
 # Salida de Maven (el jar se genera con "mvn clean package")
 backend-java/target/
