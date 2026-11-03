@@ -129,6 +129,28 @@ class WslConfig(unittest.TestCase):
         self.assertIn("memory=10GB", out)
 
 
+class DockerInsideTheImage(Lab):
+    def test_the_wslconfig_of_a_windows_machine_is_set_from_the_container(self):
+        """Inside the MORFEO image the system is Linux; morfeo.ps1 says the machine is Windows and mounts its file."""
+        wsl = self.tmp / "wslconfig"
+        wsl.write_text("[wsl2]\nmemory=8GB\n", encoding="utf-8")
+        env = {"MORFEO_HOST_OS": "windows", "MORFEO_WSLCONFIG": str(wsl), "MORFEO_HOST_CPUS": "4"}
+        with mock.patch.dict(resources.os.environ, env), mock.patch.object(resources.os, "name", "posix"):
+            self.assertTrue(resources.windows_host())
+            resources._set_docker("12GB", 2)
+            with self.assertRaises(LabError):
+                resources._set_docker(None, 8)   # more CPUs than the machine
+        lines = wsl.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "[wsl2]")
+        self.assertEqual(sorted(lines[1:]), ["memory=12GB", "processors=2"])
+
+    def test_elsewhere_docker_is_not_touched(self):
+        with mock.patch.dict(resources.os.environ, {"MORFEO_HOST_OS": ""}), \
+                mock.patch.object(resources.os, "name", "posix"):
+            with self.assertRaises(LabError):
+                resources._set_docker("12GB", None)
+
+
 class Saving(Lab):
     def test_values_are_saved_and_reset(self):
         lab = self.lab()
