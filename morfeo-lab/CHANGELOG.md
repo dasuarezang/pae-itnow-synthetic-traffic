@@ -1,5 +1,55 @@
 # Changelog
 
+## 1.3.0
+
+### Stress tests: automatic staircase and breaking-point report
+
+- **`morfeo-lab stress <plan> --auto`**: an automatic staircase from `--start` (x of the normal traffic), adding
+  `--step` every `--hold` seconds, to all the traffic (the share of the logs) or to one endpoint (`--endpoint`). It
+  runs inside the control panel, so it goes on without the terminal; the panel shows the current step, the time to
+  the next one and every step so far, and can **pause**, **go back a step** and change the step and the hold live.
+  Moving a slider hands the load over to the person.
+- The first step starts with the **first requests that arrive**, and a step only counts the seconds with figures:
+  while the generators start, or if Prometheus does not answer, the staircase waits instead of climbing blind.
+- **Breaking point**: more than `--max-error-pct` % server errors (5), a p95 above `--max-p95-ms` (the p95
+  objective of the application), or no answer at all while the generators are sending, for 10 s in a row. Before
+  each step the autopilot checks that the users it needs at once (Little's law: the sessions of the logs, their think
+  time plus the measured answer time of their requests) fit in 90 % of the threads of the generators: if not, it
+  stops there and says the **generators are the limit**, not the server. A first step that already does not fit is
+  refused. Either way the lab stops the test by itself, and keeps asking until the scenario takes the stop.
+- **Breaking-point report** (`breaking-point.html` and `.json` in the scenario folder, and a summary in the
+  terminal): where it broke and at how much traffic, the last healthy step, every step with what was asked for and
+  what arrived, and **what saturated first** (CPU, memory, JVM heap and GC, Tomcat threads, HikariCP, the database,
+  the generators), in order and with the step that was running then.
+- Grafana marks every step and the end of the staircase on the charts.
+
+### Stress tests with the load set live (first part)
+
+- **`morfeo-lab stress <plan>`**, a mode next to `run`: the load is set while the test runs, on a **control panel**
+  with sliders (`http://localhost:7073`, a **Stress control** button next to Stop and KILL in both Grafana views). It
+  is served from inside the cluster, like the emergency button, and only this machine reaches it.
+- The plan is a plan of `morfeo jmeter --mode live` (morfeo-python). **x1 is the normal traffic of the logs**: the
+  mean sessions per hour of the hours with activity, with the clients per hour of the logs. Nothing is fixed for an
+  application: the endpoints, their share, the pauses and the number of clients come from the logs.
+- **Global slider**: sessions that follow the Markov chain of the logs, so every endpoint keeps the share of the
+  logs at any load; x10 is ten times the normal traffic, with ten times the clients. **One slider per endpoint**:
+  users that only call that endpoint, at the pace of the logs, on top of the sessions. `--endpoint 'POST /api/x'`
+  starts with only that endpoint. Logarithmic sliders with a box for any value: there is no upper limit.
+- The panel shows, per endpoint and live: normal, requested and actual req/s, p95, server errors and 4xx; the users
+  requested and actual; the active accounts; and a warning when the generators, not the server, set the limit.
+- **Accounts**: before the test the lab adds them to the database with the new `dependencies.postgres.stress_seed_sql`
+  of the application (a pool sized from the clients of the logs, and accounts with balance to spare for the users
+  that only call one endpoint). bank-api has one.
+- The automatic stop is off by default in `stress` (the point is to push the server; `--autostop` turns it on); Stop
+  and KILL work as always. The moves of the sliders go with the results (`stress.json`) and are drawn in the JMeter
+  view (*Stress control: multipliers*).
+- **Recreate the lab** to publish the panel's port on an existing kind cluster (`down --destroy`, then `up`).
+- Every plan of morfeo jmeter now draws its sessions and new-user ids per generator (`morfeo_generator` in the
+  seed): with several generators they no longer repeat each other, and new users created in a session get a `_g<n>`
+  suffix. Runs of the same plan are therefore not identical to runs before 1.3.0.
+- On clusters other than kind, open the panel through `morfeo-lab dashboard` (localhost): the panel only accepts
+  slider moves addressed to this machine.
+
 ## 1.2.0
 
 ### Emergency button: kill JMeter at once

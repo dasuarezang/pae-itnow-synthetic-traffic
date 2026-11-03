@@ -13,6 +13,7 @@ from ..config import Target
 from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
+from .. import breaking, stresscontrol
 from ..killswitch import Killed, clear_marker, killed
 from ..images import Images
 from ..kube import Kube
@@ -122,13 +123,20 @@ def baseline_for(lab: dict, ref: str, name: str) -> dict | None:
 
 def run(lab: dict, refs: list[str], *, target: str | None, generators: int | None, tag: str | None, reset: bool,
         fresh: bool, keep_job: bool, open_page: bool, baseline: str | None, jmeter_report: bool,
-        properties: dict[str, str], autostop: bool = True) -> int:
+        properties: dict[str, str], autostop: bool = True, stress: dict | None = None) -> int:
+    """`stress`: a stress test regulated live (see `stress`): the plan's live section and the starting multipliers."""
     kube, t = prepare(lab, target)
+    seed = stresscontrol.seed_sql(t.postgres, stress["vivo"], t.name) if stress else None
+    if stress and stress.get("auto") and stress["auto"].get("max_p95_ms") is None:
+        stress["auto"]["max_p95_ms"] = (t.data.get("slo") or {}).get("p95_ms")   # the objective of the application
     files = expand_scenarios(refs)
     # validate everything BEFORE touching the cluster: fail fast
     scenarios: list[tuple[Scenario, dict | None]] = []
     names: dict[str, Path] = {}
     for f in files:
+        if not stress and stresscontrol.is_live(f):
+            raise LabError(f"{f.name} is a stress plan (morfeo jmeter --mode live): its load is set on the control "
+                           f"panel and its accounts are added by the lab. Run it with: {cmd_name()} stress {f}")
         s = load_scenario(f, installed_plugins=lab["generators"]["jmeter_plugins"],
                           max_duration=parse_duration(lab["generators"]["max_duration"]))
         if s.slug in names:
@@ -171,11 +179,31 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
         if lab["monitoring"]["enabled"] and not prom:
             warn("Prometheus is not responding: the server metrics will not be recorded for this run")
         for i, (s, base) in enumerate(scenarios):
+            keeper = None
             try:
+                if stress:
+                    count, _ = choose_generators(s, lab["generators"], generators)
+                    threads = stress["vivo"].get("_threads")
+                    panel = dict(vivo=stress["vivo"], run_id=run_id, scenario=s.slug, mode=stress["mode"],
+                                 global_mult=stress["global"], endpoints=stress["endpoints"],
+                                 threads=count * threads if threads else None)
+                    stresscontrol.configure(lab, kube, **panel, auto=stress.get("auto"))
+
+                    def stop_at(auto, page=stop_page) -> bool:
+                        # the staircase found the end: the same path as the stop page (the generators keep results);
+                        # False until a scenario is running to take it, and the keeper tries again
+                        reason = stresscontrol.outcome_reason(auto)
+                        if page is not None:
+                            return page.request("stress", reason)
+                        return stop_running(lab, reason, by="stress", quiet=True) == 0
+                    keeper = stresscontrol.Keeper(lab, kube, on_outcome=stop_at, **panel).start()
+                    ok(f"Stress control panel: {stresscontrol.panel_url(lab)}   "
+                       f"{dim('(sliders: x1 is the normal traffic of the logs)')}")
                 sm = run_scenario(lab, t, s, run_dir, run_id, generators=generators, properties=properties,
                                   reset=reset, fresh=fresh, keep_job=keep_job, prom=prom,
                                   position=f"{i + 1}/{n} · " if n > 1 else "", baseline=base,
-                                  jmeter_report=jmeter_report, autostop=auto_cfg, stop_page=stop_page)
+                                  jmeter_report=jmeter_report, autostop=auto_cfg, stop_page=stop_page,
+                                  seed_sql=seed)
                 summaries.append(sm)
                 # a stop by hand ends the run; an automatic stop or the time limit end only their scenario
                 if (sm.get("stop") or {}).get("by") in BY_HAND and i < n - 1:
@@ -200,15 +228,21 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                 error(f"Run aborted during {s.path.name}: the remaining scenarios are skipped")
                 summaries.append(_error_summary(run_dir, run_id, s.path, "Aborted with Ctrl+C", s.slug))
                 break
+            finally:
+                if stress:
+                    if keeper is not None:
+                        keeper.stop()
+                    _end_stress(lab, kube, run_dir / s.slug)
     report.write_run_index(run_dir / "index.html", run_id, t.name, summaries)
     report.write_history(lab["_results_dir"])
     print_run_summary(run_id, run_dir, summaries, open_page)
     return 1 if any(s["verdict"] in ("FAIL", "ERROR") for s in summaries) else 0
 
 
-def stop_running(lab: dict, reason: str | None = None) -> int:
+def stop_running(lab: dict, reason: str | None = None, *, by: str = "terminal", quiet: bool = False) -> int:
     """`morfeo-lab stop`: ask every running load generator to stop. It works from any terminal: the request goes to
-    the pods, and the `morfeo-lab run` that started the test collects and analyses the results as usual."""
+    the pods, and the `morfeo-lab run` that started the test collects and analyses the results as usual. `by` and
+    `quiet` are for the automatic staircase, which stops its own test from a thread: 1 when no generator runs yet."""
     require_tools(*tools_for(lab))
     kube = Kube(lab)
     kube.require_cluster()
@@ -218,11 +252,15 @@ def stop_running(lab: dict, reason: str | None = None) -> int:
         raise LabError("Could not list the load generators: is the cluster reachable?")
     pods = [p for p in found.get("items", []) if p.get("status", {}).get("phase") == "Running"]
     if not pods:
+        if quiet:
+            return 1
         info("No test is running")
         return 0
-    req = StopRequest("terminal", reason or "Stopped by hand with morfeo-lab stop")
+    req = StopRequest(by, reason or "Stopped by hand with morfeo-lab stop")
     gens = [GeneratorPod(kube, ns, p["metadata"]["name"], i) for i, p in enumerate(pods)]
     in_parallel(lambda g: g.request_stop(req.payload()), gens)
+    if quiet:
+        return 0
     tests = sorted({(p["metadata"].get("labels", {}).get("morfeo.io/run", "?"),
                      p["metadata"].get("labels", {}).get("morfeo.io/scenario", "?")) for p in pods})
     for run_id, scenario in tests:
@@ -230,6 +268,61 @@ def stop_running(lab: dict, reason: str | None = None) -> int:
     hint("The generators finish the requests in progress and stop; the terminal that runs the test collects and "
          "analyses the results as usual")
     return 0
+
+
+def _end_stress(lab: dict, kube: Kube, folder: Path):
+    """The moves of the sliders go with the results; the panel goes back to no load."""
+    st = stresscontrol.status(lab, kube)
+    changes = stresscontrol.status(lab, kube, "/api/changes")   # every move, not only the last ones the page shows
+    stresscontrol.idle(lab, kube)
+    if st and st.get("configured"):
+        folder.mkdir(parents=True, exist_ok=True)
+        keep = {k: st.get(k) for k in ("run", "scenario", "mode", "x1", "global", "endpoints", "auto")}
+        keep["changes"] = changes if isinstance(changes, list) else st.get("changes")
+        (folder / "stress.json").write_text(json.dumps(keep, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            report = breaking.analyse(folder)
+        except Exception as e:   # the results of the test matter more than this page
+            warn(f"Could not write the breaking-point report: {e}")
+            report = None
+        if report:
+            step("Breaking point")
+            info(breaking.verdict(report))
+            kv("Report", rel(folder / "breaking-point.html"))
+
+
+def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, tag: str | None,
+           endpoint: str | None, keep_job: bool, open_page: bool, jmeter_report: bool, properties: dict[str, str],
+           autostop: bool, auto: dict | None = None) -> int:
+    """`morfeo-lab stress`: a plan of `morfeo jmeter --mode live`, with the load set live on the control panel.
+    Without `endpoint`, it starts at x1 of the normal traffic of the logs (every endpoint, with the share of the logs);
+    with it, at x1 of that endpoint alone. From there the sliders of the panel set the load."""
+    files = expand_scenarios([plan])
+    if len(files) != 1:
+        raise LabError("morfeo-lab stress runs one plan at a time")
+    vivo = stresscontrol.live_section(files[0])
+    fixed = sorted(set(properties) & {"pool_prefix", "rich_prefix", "control_url"})
+    if fixed:
+        raise LabError("--prop " + ", ".join(fixed) + ": the lab sets it for a stress test (the accounts it adds and "
+                       "the panel the plan reads); leave it out")
+    index = stresscontrol.endpoint_index(vivo, endpoint) if endpoint else None
+    start = float(auto["start"]) if auto else 1.0
+    if index is not None:
+        mode, global_mult, endpoints = "endpoint", 0.0, {index: start}
+    else:
+        mode, global_mult, endpoints = "manual", start, {}
+    if auto:
+        mode = "auto-endpoint" if index is not None else "auto"
+        auto = {**auto, "target": index if index is not None else "global"}
+        session_s = vivo.get("sesion_s") or 0
+        if auto["hold_s"] < session_s:
+            warn(f"--hold {auto['hold_s']:g} s is shorter than a normal session of the logs ({session_s:.0f} s): the "
+                 "requests of a step are still growing when it ends, so its figures are not its steady state")
+    props = {**properties, "control_url": stresscontrol.control_url(lab)}
+    return run(lab, [str(files[0])], target=target, generators=generators, tag=tag or "stress", reset=True, fresh=False,
+               keep_job=keep_job, open_page=open_page, baseline=None, jmeter_report=jmeter_report, properties=props,
+               autostop=autostop, stress={"vivo": vivo, "mode": mode, "global": global_mult, "endpoints": endpoints,
+                                          "auto": auto})
 
 
 def new_run_dir(lab: dict, tag: str | None) -> tuple[str, Path]:

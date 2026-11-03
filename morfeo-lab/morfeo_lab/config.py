@@ -30,7 +30,7 @@ LAB_DEFAULTS: dict = {
         "nodes": {"app": 1, "generators": 1},
         "image_loader": "auto",
         "registry": None,
-        "ports": {"grafana": 3000, "prometheus": 9090, "app": 7070, "stop": 7071, "kill": 7072},
+        "ports": {"grafana": 3000, "prometheus": 9090, "app": 7070, "stop": 7071, "kill": 7072, "control": 7073},
     },
     "namespaces": {"app": "morfeo-app", "generators": "morfeo-generators", "monitoring": "morfeo-monitoring"},
     "generators": {
@@ -204,6 +204,9 @@ POSTGRES_DEFAULTS: dict = {
     "port": 5432,
     "env": {},
     "reset_sql": None,
+    # stress tests (`morfeo-lab stress`): SQL that adds the accounts of the plan, with {pool_prefix}, {pool},
+    # {pool_width}, {rich_prefix}, {rich} and {rich_width}
+    "stress_seed_sql": None,
     "args": [],
     "resources": {"requests": {"cpu": "500m", "memory": "512Mi"}, "limits": {"cpu": "1", "memory": "1Gi"}},
 }

@@ -368,7 +368,8 @@ def watch(kube: Kube, stats: LiveStats | None, job: str, ns: str, gens: list[Gen
     try:
         while True:
             if stop is None and stop_page is not None and (req := stop_page.take()) is not None:
-                send(req, "Stop requested on the stop page: stopping the load; the results so far are kept.")
+                send(req, (f"{req.reason}: stopping the load" if req.by == "stress" else "Stop requested on the stop page:"
+                           " stopping the load") + "; the results so far are kept.")
             if tick % 5 == 0 or (stats and stats.load_start is None):
                 polled = in_parallel(lambda sh: sh.poll(), gens)
                 finished = sum(1 for d, _, _, _ in polled if d)

@@ -238,25 +238,29 @@ def wait_ready(kube: Kube, ns: str, t: Target):
             time.sleep(2)
 
 
-def reset_data(lab: dict, t: Target) -> bool:
-    """Run the reset SQL of the application so that every scenario starts from the same data."""
+def reset_data(lab: dict, t: Target, extra_sql: str | None = None, reset: bool = True) -> bool:
+    """Run the reset SQL of the application so that every scenario starts from the same data, then `extra_sql` (the
+    accounts of a stress plan). With `reset=False`, only `extra_sql`."""
     pg = t.postgres
-    if not pg or not pg.get("_reset_sql_path"):
+    if not pg or (not pg.get("_reset_sql_path") and not extra_sql):
         return False
     kube = Kube(lab)
-    sql = Path(pg["_reset_sql_path"]).read_text(encoding="utf-8")
+    parts = [Path(pg["_reset_sql_path"]).read_text(encoding="utf-8")] if reset and pg.get("_reset_sql_path") else []
+    sql = "\n".join([*parts, *([extra_sql] if extra_sql else [])])
+    what = " and ".join([*([Path(pg["_reset_sql_path"]).name] if parts else []),
+                         *(["the accounts of the stress plan"] if extra_sql else [])])
     res = None
     for _ in range(10):   # the database pod may still be starting
         res = run(kube.k("exec", "-i", "-n", lab["namespaces"]["app"], "deployment/postgres", "--", "psql", "-v",
                          "ON_ERROR_STOP=1", "-U", pg["user"], "-d", pg["database"], "-q"), input=sql, capture=True,
                   quiet=True, timeout=120, check=False)
         if res.returncode == 0:
-            ok(f"Database restored ({Path(pg['_reset_sql_path']).name})")
+            ok(f"Database restored ({what})")
             return True
         if "ERROR:" in (res.stderr or ""):   # the SQL itself is wrong: trying again will not help
             break
         time.sleep(3)
-    raise LabError(f"Could not restore the database with {pg['_reset_sql_path']}:\n"
+    raise LabError(f"Could not restore the database with {what}:\n"
                    f"{((res.stderr or res.stdout) if res else '').strip()[-600:]}")
 
 

@@ -75,6 +75,7 @@ analysed; a log in another format is only collected.
 | `port` | `5432` | |
 | `env` | – | How the application receives the connection. Placeholders: `{host}`, `{port}`, `{database}`, `{user}`, `{password}`. For Spring Boot: `SPRING_DATASOURCE_URL: "jdbc:postgresql://{host}:{port}/{database}"`. |
 | `reset_sql` | – | A file (or list of candidates, like `jar`) executed **before every scenario**, so every test starts from the same data. |
+| `stress_seed_sql` | – | Only for `morfeo-lab stress`: SQL run after the reset that adds the accounts of a stress plan. Placeholders: `{pool_prefix}`, `{pool}`, `{pool_width}` (the pool of the sessions, ids `<pool_prefix>_p<n>` padded to `pool_width` digits) and `{rich_prefix}`, `{rich}`, `{rich_width}` (accounts for the users that only call one endpoint, with balance to spare). The sizes come from the plan, that is from the logs. See `targets/bank-api.yaml`. |
 | `args` | – | Extra `postgres` arguments, for example `["-c", "max_connections=300"]`. |
 | `resources` | 0.5–1 CPU, 0.5–1 Gi | |
 
