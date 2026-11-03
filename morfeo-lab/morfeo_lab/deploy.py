@@ -134,8 +134,9 @@ def deploy(lab: dict, t: Target, *, restart: bool = False):
         apply(False)
         wait_ready(kube, ns, t)
     reset_data(lab, t)   # after the application created its schema
-    state.save(lab, {"target": str(t.path), "target_name": t.name, "image": image, "replicas": t.replicas,
-                     "jar": str(t.jar) if not t.image else None, "port": t.port, "readers": readers,
+    # paths that work on this machine and inside the MORFEO image; the JAR only when it came from --jar
+    state.save(lab, {"target": state.portable(t.path), "target_name": t.name, "image": image, "replicas": t.replicas,
+                     "jar": state.portable(t.jar) if t.jar_override else None, "port": t.port, "readers": readers,
                      "deployed_at": time.time(),
                      "profiling": ({k: lab["monitoring"]["profiling"][k] for k in ("event", "chunk")}
                                    if profile else None)})

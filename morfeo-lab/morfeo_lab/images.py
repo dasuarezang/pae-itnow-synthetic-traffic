@@ -70,6 +70,18 @@ def _build_detail(line: str, current: str) -> str:
     return current
 
 
+ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+_platform: list[str | None] = []
+
+
+def docker_platform() -> str | None:
+    """The platform of the Docker of this machine ('linux/amd64', 'linux/arm64'), or None when it cannot be told."""
+    if not _platform:
+        arch = out(["docker", "info", "--format", "{{.Architecture}}"], check=False, timeout=25).strip()
+        _platform.append(f"linux/{ARCHITECTURES[arch]}" if arch in ARCHITECTURES else None)
+    return _platform[0]
+
+
 def _same_image(ref: str, image: str) -> bool:
     """'docker.io/library/postgres:16' is 'postgres:16'; 'postgres:16.4' is not."""
     ref = ref.strip()
@@ -147,14 +159,17 @@ class Images:
 
     # ------------------------------------------------------------ building and pulling
     def build(self, image: str, context: Path, dockerfile: Path | None = None, build_args: dict | None = None,
-              label: str | None = None, done: str | None = None):
-        """docker build with a spinner that shows the current step (builds can take minutes)."""
+              label: str | None = None, done: str | None = None, platforms: list[str] | None = None):
+        """docker build with a spinner that shows the current step (builds can take minutes). `platforms`: build for
+        those too (`morfeo-lab bundle`), which needs the containerd image store to keep them under one tag."""
         ca = os.environ.get("MORFEO_BUILD_CA")
         if ca and not Path(ca).is_file():
             raise LabError(f"MORFEO_BUILD_CA points to a file that does not exist: {ca}")
 
         def command(progress: bool) -> list[str]:
             c = ["docker", "build", *(["--progress=plain"] if progress else []), "-t", image]
+            if platforms:
+                c += ["--platform", ",".join(platforms)]
             for k, v in (build_args or {}).items():
                 c += ["--build-arg", f"{k}={v}"]
             if ca:
@@ -221,17 +236,27 @@ class Images:
             run(["docker", "push", ref], capture=True, quiet=True, timeout=1800)
 
     def _import_into_kind_nodes(self, image: str, first_error: str):
+        """With the containerd image store, `docker save` writes the index of every platform of a public image but
+        only the layers of this one, and `kind load` (an import of all platforms) fails on the missing layers. Only
+        the platform of the nodes is saved and imported here: it works without the internet."""
         nodes = out(["kind", "get", "nodes", "--name", self.kube.cluster], check=False).split()
         if not nodes:
             raise LabError(f"Could not load {image} into the cluster:\n{first_error.strip()[-500:]}")
+        platform = docker_platform()
         for node in nodes:
             self._pipe_save(image, ["docker", "exec", "-i", node, "ctr", "--namespace=k8s.io", "images", "import",
-                                    "--all-platforms", "-"], f"kind node {node}")
+                                    *(["--platform", platform] if platform else ["--all-platforms"]), "-"],
+                            f"kind node {node}", platform)
 
     @staticmethod
-    def _pipe_save(image: str, importer: list[str], where: str):
+    def _pipe_save(image: str, importer: list[str], where: str, platform: str | None = None):
         with tempfile.TemporaryFile() as archive:
-            save = subprocess.run(["docker", "save", image], stdout=archive, stderr=subprocess.PIPE, timeout=1800)
+            save = subprocess.run(["docker", "save", *(["--platform", platform] if platform else []), image],
+                                  stdout=archive, stderr=subprocess.PIPE, timeout=1800)
+            if save.returncode != 0 and platform and "platform" in save.stderr.decode(errors="replace"):
+                archive.seek(0)
+                archive.truncate()   # a Docker without `save --platform` (before 27): the whole image
+                save = subprocess.run(["docker", "save", image], stdout=archive, stderr=subprocess.PIPE, timeout=1800)
             if save.returncode != 0:
                 raise LabError(f"docker save {image} failed: {save.stderr.decode(errors='replace')[-300:]}")
             archive.seek(0)

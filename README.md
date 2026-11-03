@@ -31,6 +31,50 @@ sus usuarios.
 > dos guías, con comandos de bash, están en [LINUX.md](LINUX.md). El código es
 > el mismo.
 
+## MORFEO con solo Docker (cualquier PC, sin instalar nada más)
+
+Para **usar** MORFEO (generar el plan y ejecutarlo en el lab) basta con
+**Docker**: Docker Desktop en Windows y macOS, Docker Engine en Linux. Python,
+kind, kubectl, JMeter, Prometheus y Grafana van dentro de imágenes. Los
+lanzadores de la raíz arrancan la imagen de herramientas (`docker/`) con esta
+carpeta montada y el Docker de la máquina:
+
+| Sistema | Lanzador |
+|---|---|
+| Windows (PowerShell o CMD) | `.\morfeo.cmd` |
+| Linux y macOS (también Mac con chip Apple) | `./morfeo` |
+
+```powershell
+.\morfeo.cmd morfeo synth-logs --days 7 --sessions-per-day 2000 --tz Europe/Madrid -o morfeo-python/trafico.json
+.\morfeo.cmd morfeo generate --jar backend-java/target/bank-api-stress.jar --logs morfeo-python/trafico.json --out-dir morfeo-python/build --tz Europe/Madrid
+.\morfeo.cmd morfeo jmeter morfeo-python/build/profile.json morfeo-python/build/endpoints.json --requests morfeo-python/build/requests.csv -o morfeo-lab/scenarios/plan-demo-10min.jmx --hours 8-11 --factor 20 --slot-seconds 120
+.\morfeo.cmd lab up
+.\morfeo.cmd lab deploy bank-api
+.\morfeo.cmd lab run morfeo-lab/scenarios/plan-demo-10min.jmx --generators 1 --tag demo
+```
+
+`morfeo …` es el bloque Python y `lab …` el lab (los mismos comandos que
+`morfeo-lab`). Grafana sigue en <http://localhost:3000> y el botón Stop
+funciona igual. También: `test` (los tests de los dos módulos) y `shell` (una
+terminal con kubectl, kind y docker). Las rutas relativas funcionan como
+siempre; las absolutas tienen que estar dentro de esta carpeta o de la carpeta
+actual.
+
+**Sin internet** (un pendrive): en un PC con internet,
+`.\morfeo.cmd lab bundle --arch amd64,arm64` escribe en `dist/` una carpeta por
+arquitectura con todas las imágenes, el código y el `.jar` de bank-api (1,2 a
+1,3 GB cada una). `amd64` es para PCs con Windows o Linux y Macs con Intel;
+`arm64`, para Macs con chip Apple. En el otro PC: descomprimir
+`morfeo-src.zip`, `.\morfeo.cmd load <carpeta>` (o `./morfeo load`) y los
+comandos de arriba, que ya no descargan nada. Las instrucciones van en el
+`LEEME.txt` de cada carpeta.
+
+Para **desarrollar** MORFEO (Java, Maven, JMeter local) sigue haciendo falta la
+instalación de las secciones siguientes. Si en un mismo PC se alterna entre el
+lanzador y una instalación sin contenedores, el clúster que crea uno no lo ve el
+`kubectl` del otro hasta ejecutar una vez `kind export kubeconfig --name morfeo`
+en este último.
+
 Este README describe la **parte Java**. El detalle de cada módulo está en su
 propio README.
 

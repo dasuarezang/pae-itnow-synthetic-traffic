@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
 from .config import Target, load_target
 from .console import warn
 from .errors import LabError
-from .paths import STATE_FILE
+from .paths import ROOT, STATE_FILE
 from .shell import cmd_name
 
 
@@ -45,6 +47,30 @@ def clear(lab: dict):
     _write_all(everything)
 
 
+def portable(path) -> str:
+    """A path for the state file that works on this machine and inside the MORFEO image, where the repository is
+    mounted somewhere else: relative to the lab folder when it is below the repository, with '/' separators."""
+    p = Path(path).resolve()
+    try:
+        return Path(os.path.relpath(p, ROOT)).as_posix() if p.is_relative_to(ROOT.parent) else str(p)
+    except ValueError:   # another drive (Windows)
+        return str(p)
+
+
+def stored_path(value: str) -> Path:
+    p = Path(value)
+    return p if p.is_absolute() else (ROOT / p).resolve()
+
+
+def deployed_ref(st: dict) -> str | None:
+    """The application file of the deployed application. A state written before the paths were portable (or on
+    another machine) may name a file that is not here: then the application of that name in targets/."""
+    if not st.get("target"):
+        return None
+    p = stored_path(st["target"])
+    return str(p) if p.is_file() or not st.get("target_name") else st["target_name"]
+
+
 def current_target(lab: dict, ref: str | None, **kw) -> Target:
     """The application named on the command line, or the one that is deployed."""
     if ref:
@@ -55,5 +81,5 @@ def current_target(lab: dict, ref: str | None, **kw) -> Target:
     if "replicas" not in kw and st.get("replicas"):
         kw["replicas"] = st["replicas"]
     if st.get("jar") and not kw.get("jar"):
-        kw["jar"] = st["jar"]   # it was deployed with --jar: keep using that file
-    return load_target(st["target"], **{k: v for k, v in kw.items() if v is not None})
+        kw["jar"] = str(stored_path(st["jar"]))   # it was deployed with --jar: keep using that file
+    return load_target(deployed_ref(st), **{k: v for k, v in kw.items() if v is not None})

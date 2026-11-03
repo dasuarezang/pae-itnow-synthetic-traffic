@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import dashboard as grafana_dashboard
-from . import killswitch, state, stresscontrol
+from . import container, killswitch, state, stresscontrol
 from .console import dim, hint, info, kv, ok, step, table, task, warn
 from .errors import LabError
 from .images import AGENTS_DIR, GENERATOR_DIR, Images, agents_image, generator_image
@@ -77,6 +77,7 @@ def _create_kind(kube: Kube, c: dict):
                 raise LabError("Could not create the kind cluster:\n" + "\n".join(res.stdout.splitlines()[-12:])
                                + f"\nIf it was left half-created, run `kind delete cluster --name {kube.cluster}` "
                                  "and try again.")
+        container.ensure_kubeconfig(kube.lab, force=True)
     finally:
         Path(fh.name).unlink(missing_ok=True)
 
