@@ -7,7 +7,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, cluster, deploy, doctor, report, resources, shell, validate
+from . import __version__, bundle, cluster, deploy, doctor, report, resources, shell, validate
 from .config import load_lab, load_target, resources_path
 from .console import dim, error, hint, info, kv, ok, step, warn
 from .errors import LabError
@@ -29,6 +29,7 @@ Lab
   dashboard                    forward Grafana, Prometheus and the application to localhost
   down [--destroy]             remove the application and the generators, or the whole lab
   resources                    show or set the CPU and memory of the application, the generators and Docker
+  bundle [--arch amd64,arm64]  every image and the code in a folder, for machines without the internet
 
 Application
   deploy <application>         deploy the application described in targets/<application>.yaml
@@ -254,6 +255,11 @@ def cmd_resources(lab, args):
     return resources.command(lab, args)
 
 
+def cmd_bundle(lab, args):
+    arch = args.arch or (bundle.docker_platform() or "linux/amd64").split("/")[1]
+    return bundle.bundle(lab, [a.strip() for a in arch.split(",") if a.strip()], args.out)
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog=cmd_name())
@@ -382,6 +388,18 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--reset", action="store_true",
                     help="forget the values saved for the application and the generators (back to the YAML files)")
     rs.set_defaults(fn=cmd_resources)
+
+    bd = sub.add_parser(
+        "bundle", help="every image and the code in a folder, for machines without the internet",
+        description="On a machine with the internet, write dist/morfeo-offline-<arch>/ (or under --out): every image "
+                    "MORFEO uses for that architecture, the code (morfeo-src.zip), the JARs of the applications and "
+                    "LEEME.txt. On the other machine, Docker is all that is needed: `morfeo load <folder>`.",
+        epilog="examples:\n"
+               "  morfeo-lab bundle                          (this machine's architecture)\n"
+               "  morfeo-lab bundle --arch amd64,arm64       (Windows/Linux/Intel and Macs with Apple chips)")
+    bd.add_argument("--arch", default=None, help="amd64, arm64 or both separated by a comma (default: this machine)")
+    bd.add_argument("--out", metavar="FOLDER", help="where to write the folders (default: dist/ in the repository)")
+    bd.set_defaults(fn=cmd_bundle)
     return p
 
 

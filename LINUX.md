@@ -10,6 +10,11 @@ Ubuntu dentro de WSL. Es la versión Linux de dos guías de Windows:
 **El código es el mismo en Windows y en Linux.** Solo cambian la instalación de las herramientas y la forma de
 escribir los comandos. Todos los comandos de esta guía son de **bash**.
 
+> **Para usar MORFEO basta con Docker.** Con el lanzador `./morfeo` de la raíz (sección "MORFEO con solo Docker" del
+> [README](README.md#morfeo-con-solo-docker-cualquier-pc-sin-instalar-nada-más)) no hace falta nada de los pasos 1.1,
+> 1.3 y 1.4: Python, kind y kubectl van dentro de una imagen, y `./morfeo lab bundle` prepara una carpeta para un
+> Linux sin internet. Esta guía sigue valiendo para desarrollar MORFEO o para instalarlo sin contenedores.
+
 ## 0. Dos formas de tener Linux
 
 | | A. Ubuntu dentro de WSL (en un PC con Windows) | B. Linux de verdad (servidor, PC o máquina virtual) |

@@ -14,7 +14,7 @@ import sys
 import urllib.error
 import urllib.request
 
-from . import state
+from . import container, state
 from .config import load_target, target_files
 from .console import bold, dim, error, hint, info, ok, step, warn
 from .errors import LabError
@@ -234,7 +234,10 @@ class Doctor:
         st = state.load(self.lab) if installed else {}
         if not running:
             info("The lab has not been created yet" if c["provider"] == "kind" else "Cannot reach the cluster")
-            if c["provider"] == "kind" and self.docker_ok:
+            if c["provider"] == "kind" and self.docker_ok and container.active():
+                info(dim("Inside the MORFEO image the ports of this machine cannot be checked: Docker says so when up "
+                         "creates the cluster"))
+            elif c["provider"] == "kind" and self.docker_ok:
                 for name, port in c["ports"].items():
                     if _port_in_use(port):
                         self.good = False
