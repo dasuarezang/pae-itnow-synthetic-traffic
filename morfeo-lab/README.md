@@ -146,6 +146,14 @@ morfeo-lab open                        # open the results page of the last run
 5. **`open`** shows the results; `open grafana` the live dashboards. `report <folder>` rebuilds the pages from the raw
    data (for instance after changing the objectives), and `compare <run> <run>` puts two runs side by side.
 
+**Resources**: `morfeo-lab resources` shows the CPU and memory of the application, its database and each load generator,
+where each value comes from and how many generators fit in Docker. With options it changes them, before `up` or
+between tests: `--app-cpu 2 --app-memory 2Gi`, `--db-cpu`, `--db-memory`, `--gen-cpu 4 --gen-memory 4Gi
+--gen-heap 3g`, and on Windows the memory and CPUs of Docker itself (`--docker-memory 12GB`, `--docker-cpus 6`, in
+`.wslconfig`). The values go to `config/resources.yaml` (local, not in git) on top of `lab.yaml` and the
+application file; the application takes them at the next `deploy`, the generators at the next `run` or `stress`.
+`--reset` goes back to the YAML files.
+
 Stop and clean: `morfeo-lab down` removes the application and the generators, `morfeo-lab down --destroy` removes the
 whole lab.
 
@@ -158,6 +166,7 @@ whole lab.
 | `status` | Shows nodes, pods, the deployed application and how to reach Grafana. |
 | `dashboard` | Port-forwards Grafana, Prometheus and the application to `localhost` (clusters other than kind). |
 | `down [--destroy]` | Removes the application and the generators, or the whole lab. |
+| `resources` | Shows or sets the CPU and memory of the application, its database, the generators and Docker (`--app-*`, `--db-*`, `--gen-*`, `--docker-*`, `--reset`). |
 | `deploy <application>` | Deploys `targets/<application>.yaml` (`--jar`, `--replicas`, `--restart`). |
 | `validate [plans]` | Checks plans without a cluster (`--show`, `--json`, `--generators`, `--application`). |
 | `run [plans]` | Runs plans and writes the results (`--no-autostop` to let the server fail without stopping). |

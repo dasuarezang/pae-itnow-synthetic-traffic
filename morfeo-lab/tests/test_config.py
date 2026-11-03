@@ -29,7 +29,8 @@ class Folder(unittest.TestCase):
 
 class LabFile(Folder):
     def test_the_shipped_file_loads_and_equals_the_defaults(self):
-        lab = config.load_lab(str(ROOT / "config" / "lab.yaml"))
+        with mock.patch.object(config, "read_resources", return_value={}):   # not what this machine set
+            lab = config.load_lab(str(ROOT / "config" / "lab.yaml"))
         for key, value in config.LAB_DEFAULTS.items():
             self.assertEqual(lab[key], value, key)
 

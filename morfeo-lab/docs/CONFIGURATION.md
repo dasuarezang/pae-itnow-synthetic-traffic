@@ -59,6 +59,25 @@ it off for one run (to look for the saturation point, where 503s are expected).
 ## `results`
 `dir` (default `results`): where runs are written.
 
+## Resources set on this machine (`config/resources.yaml`)
+
+`morfeo-lab resources` writes this file, next to the lab configuration, and the lab applies it on top of `lab.yaml`
+and `targets/<application>.yaml`. Those files keep their comments and stay as they are in git; this one is local
+(`.gitignore`). It can also be written by hand:
+
+```yaml
+generators: { cpu: "4", memory: 4Gi, jvm_heap: 3g }      # each load generator
+applications:
+  bank-api:
+    app:      { cpu: "2", memory: 2Gi }                   # the application (request = limit)
+    database: { cpu: "1", memory: 1Gi }                   # its PostgreSQL (request = limit)
+```
+
+CPU and memory of the application and the database are set as both request and limit, so the pod gets exactly that
+whatever else runs on the machine. `jvm_heap` must be at most 80 % of the memory of a generator. The application
+takes the values at the next `deploy`; the generators at the next `run` or `stress`. `up`, `deploy`, `run` and
+`stress` say when the file is in use; `morfeo-lab resources --reset` goes back to the YAML files.
+
 ## Environment variables
 
 | Variable | |
