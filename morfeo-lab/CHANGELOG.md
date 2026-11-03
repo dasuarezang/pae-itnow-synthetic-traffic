@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0
+
+### CPU and memory of the lab from the command line
+
+- **`morfeo-lab resources`** shows what the application, its database and each load generator will use (CPU,
+  memory, Java heap), where each value comes from (default, `lab.yaml`, the application file or the values set on this
+  machine), when it is applied, and whether the lab fits in Docker: how many generators fit in its memory with
+  everything at its limit, and the pods that would stay Pending for lack of CPUs.
+- With options it changes them, before `up` or between tests: `--app-cpu`, `--app-memory`, `--db-cpu`,
+  `--db-memory`, `--gen-cpu`, `--gen-memory`, `--gen-heap`. They go to `config/resources.yaml` (local, not in git),
+  applied on top of `lab.yaml` and `targets/*.yaml`, which keep their comments. The application and its database get
+  them as both request and limit. Invalid values, or a JMeter heap above 80 % of the memory of a generator, are
+  refused and nothing is saved. `--reset` goes back to the YAML files.
+- On Windows, `--docker-memory` and `--docker-cpus` set the memory and CPUs of Docker (WSL 2) in `.wslconfig`,
+  keeping the rest of the file; they are taken after `wsl --shutdown` and a restart of Docker Desktop.
+- `up`, `deploy`, `run` and `stress` say when resources set with `morfeo-lab resources` are in use.
+
 ## 1.3.0
 
 ### Stress tests: automatic staircase and breaking-point report

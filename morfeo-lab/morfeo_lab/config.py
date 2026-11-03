@@ -15,7 +15,7 @@ import yaml
 from .errors import LabError
 from .jmx.catalog import check_plugin_ids
 from .paths import ROOT, lab_config_path
-from .units import expand_env, parse_duration
+from .units import expand_env, parse_cpu, parse_duration, parse_memory
 
 # ====================================================================== lab configuration
 LAB_DEFAULTS: dict = {
@@ -169,9 +169,115 @@ def load_lab(path: str | None = None) -> dict:
             errs.append(f"monitoring.profiling.{key} must be a duration of at least {lo:g} s")
     if errs:
         raise LabError(f"Invalid lab configuration ({p}):\n  - " + "\n  - ".join(errs))
+    global _resources_path
+    _resources_path = p.parent / RESOURCES_FILE
+    over = read_resources(_resources_path)
+    if over.get("generators"):
+        errs = resources_errors(over, generator_memory=gen["memory"])
+        if "jvm_heap" not in over["generators"] and "memory" in over["generators"]:
+            errs += resources_errors({"generators": {"jvm_heap": gen["jvm_heap"],
+                                                     "memory": over["generators"]["memory"]}})
+        if errs:
+            raise LabError(f"Invalid resources file ({_resources_path}):\n  - " + "\n  - ".join(errs))
+        gen.update({k: str(v) for k, v in over["generators"].items()})
     cfg["_path"] = str(p)
+    cfg["_resources"] = over
     cfg["_results_dir"] = (ROOT / cfg["results"]["dir"]).resolve()
     return cfg
+
+
+# ====================================================================== resources set on this machine
+# `morfeo-lab resources` writes the CPU and memory chosen on this machine to config/resources.yaml, next to the lab
+# configuration, and they are applied on top of lab.yaml and the application files. Those files keep their comments
+# and stay as they are in git; this one is local (.gitignore).
+RESOURCES_FILE = "resources.yaml"
+RESOURCE_KEYS = {"generators": ("cpu", "memory", "jvm_heap"), "app": ("cpu", "memory"), "database": ("cpu", "memory")}
+MIN_MEMORY = 64 * 2**20
+MAX_HEAP_SHARE = 0.8   # JMeter needs memory besides its heap (threads, sockets, buffers)
+_JVM_SIZE = re.compile(r"^\d+[kKmMgG]$")
+_resources_path: Path = ROOT / "config" / RESOURCES_FILE   # set by load_lab to the folder of the lab configuration
+
+
+def resources_path() -> Path:
+    return _resources_path
+
+
+def jvm_size(v) -> int:
+    """Bytes of a JVM size such as '1g' or '1536m'."""
+    t = str(v).strip()
+    if not _JVM_SIZE.match(t):
+        raise ValueError(t)
+    return int(t[:-1]) * {"k": 2**10, "m": 2**20, "g": 2**30}[t[-1].lower()]
+
+
+def check_quantity(kind: str, v) -> str | None:
+    """None when `v` is a valid value of `kind` (cpu, memory or jvm_heap), else what is wrong with it."""
+    try:
+        if kind == "cpu":
+            if parse_cpu(v) < 0.01:
+                return f"'{v}' is less than 10m (0.01 CPU)"
+        elif kind == "memory":
+            if not re.fullmatch(r"\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?", str(v).strip()):
+                raise ValueError
+            if parse_memory(v) < MIN_MEMORY:
+                return f"'{v}' is less than 64Mi"
+        else:
+            jvm_size(v)
+    except (TypeError, ValueError):
+        return {"cpu": f"'{v}' is not a CPU amount (for example 2, 1.5 or 500m)",
+                "memory": f"'{v}' is not a memory amount (for example 768Mi or 2Gi)",
+                "jvm_heap": f"'{v}' is not a JVM size (for example 1g or 1536m)"}[kind]
+    return None
+
+
+def resources_errors(data: dict, generator_memory=None) -> list[str]:
+    """What is wrong with the content of resources.yaml. `generator_memory`: the memory of a generator when the file
+    does not set it, to check that the heap of JMeter fits in it."""
+    errs = unknown_keys(data, {"generators": {k: None for k in RESOURCE_KEYS["generators"]}, "applications": {}})
+    gen = data.get("generators") or {}
+    for k in RESOURCE_KEYS["generators"]:
+        if k in gen and (bad := check_quantity("jvm_heap" if k == "jvm_heap" else k, gen[k])):
+            errs.append(f"generators.{k}: {bad}")
+    apps = data.get("applications") or {}
+    if not isinstance(apps, dict):
+        return errs + ["applications must be a mapping <application>: {app: ..., database: ...}"]
+    for name, parts in apps.items():
+        if not isinstance(parts, dict):
+            errs.append(f"applications.{name} must be a mapping with app and/or database")
+            continue
+        errs += unknown_keys(parts, {"app": {k: None for k in RESOURCE_KEYS["app"]},
+                                     "database": {k: None for k in RESOURCE_KEYS["database"]}}, f"applications.{name}.")
+        for part in ("app", "database"):
+            for k, v in (parts.get(part) or {}).items():
+                if k in RESOURCE_KEYS[part] and (bad := check_quantity(k, v)):
+                    errs.append(f"applications.{name}.{part}.{k}: {bad}")
+    memory = gen.get("memory", generator_memory)
+    if not errs and "jvm_heap" in gen and memory is not None:
+        if jvm_size(gen["jvm_heap"]) > MAX_HEAP_SHARE * parse_memory(memory):
+            errs.append(f"generators.jvm_heap {gen['jvm_heap']} does not fit in a generator of {memory}: keep it at "
+                        f"{MAX_HEAP_SHARE:.0%} of the memory or less (JMeter needs memory besides its heap)")
+    return errs
+
+
+def read_resources(path: Path) -> dict:
+    """The resources set on this machine ({} when none), checked."""
+    if not path.exists():
+        return {}
+    data = read_yaml(path)
+    errs = resources_errors(data)
+    if errs:
+        raise LabError(f"Invalid resources file ({path}):\n  - " + "\n  - ".join(errs) +
+                       "\nFix it, or delete it to use lab.yaml and the application files as they are.")
+    return data
+
+
+def _with_resources(resources: dict, chosen: dict) -> dict:
+    """Kubernetes resources with the CPU and memory chosen: requests and limits alike, so that the pod gets exactly
+    that (Guaranteed) and measurements do not depend on what the rest of the machine is doing."""
+    out = copy.deepcopy(resources or {})
+    for side in ("requests", "limits"):
+        out.setdefault(side, {}).update({k: str(v) for k, v in chosen.items()})
+    return out
 
 
 # ====================================================================== application (target) files
@@ -364,6 +470,12 @@ def load_target(ref: str, *, jar: str | None = None, replicas: int | None = None
                 errs.append(str(e))
     if errs:
         raise LabError(f"Invalid application file ({p}):\n  - " + "\n  - ".join(errs))
+    chosen = ((read_resources(resources_path()).get("applications") or {}).get(t["name"]) or {})
+    if chosen.get("app"):
+        t["runtime"]["resources"] = _with_resources(t["runtime"]["resources"], chosen["app"])
+    if chosen.get("database") and pg is not None:
+        pg["resources"] = _with_resources(pg["resources"], chosen["database"])
+    t["_resources_set"] = {k: v for k, v in chosen.items() if v}
     return Target(t, p, jar)
 
 
