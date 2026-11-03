@@ -7,9 +7,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, cluster, deploy, doctor, report, shell, validate
-from .config import load_lab, load_target
-from .console import error, hint, kv, ok, step, warn
+from . import __version__, cluster, deploy, doctor, report, resources, shell, validate
+from .config import load_lab, load_target, resources_path
+from .console import dim, error, hint, info, kv, ok, step, warn
 from .errors import LabError
 from .paths import rel
 from .killswitch import kill_running
@@ -28,6 +28,7 @@ Lab
   status                       show the cluster, the application and the generators
   dashboard                    forward Grafana, Prometheus and the application to localhost
   down [--destroy]             remove the application and the generators, or the whole lab
+  resources                    show or set the CPU and memory of the application, the generators and Docker
 
 Application
   deploy <application>         deploy the application described in targets/<application>.yaml
@@ -249,6 +250,10 @@ def cmd_down(lab, args):
     cluster.down(lab, args.destroy)
 
 
+def cmd_resources(lab, args):
+    return resources.command(lab, args)
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog=cmd_name())
@@ -350,6 +355,33 @@ def build_parser() -> argparse.ArgumentParser:
     dn = sub.add_parser("down", help="remove the application and the generators (or the whole lab)")
     dn.add_argument("--destroy", action="store_true", help="delete the kind cluster (or the lab namespaces)")
     dn.set_defaults(fn=cmd_down)
+
+    rs = sub.add_parser(
+        "resources", help="show or set the CPU and memory of the lab",
+        description="Without options: what the application, its database and each load generator will use, where "
+                    "each value comes from and whether the lab fits in Docker. With options: save new values in "
+                    "config/resources.yaml (local to this machine), applied on top of lab.yaml and "
+                    "targets/<application>.yaml. The application takes them at the next deploy, the generators at "
+                    "the next run or stress. CPU and memory are set as both request and limit.",
+        epilog="examples:\n"
+               "  morfeo-lab resources\n"
+               "  morfeo-lab resources --app-cpu 2 --app-memory 2Gi\n"
+               "  morfeo-lab resources --gen-cpu 4 --gen-memory 4Gi --gen-heap 3g\n"
+               "  morfeo-lab resources --docker-memory 12GB          (Windows, WSL 2)\n"
+               "  morfeo-lab resources --reset")
+    rs.add_argument("--application", help="default: the deployed application, or the only one in targets/")
+    rs.add_argument("--app-cpu", metavar="CPU", help="CPUs of the application, for example 2 or 1500m")
+    rs.add_argument("--app-memory", metavar="MEM", help="memory of the application, for example 2Gi")
+    rs.add_argument("--db-cpu", metavar="CPU", help="CPUs of its database (PostgreSQL)")
+    rs.add_argument("--db-memory", metavar="MEM", help="memory of its database (PostgreSQL)")
+    rs.add_argument("--gen-cpu", metavar="CPU", help="CPUs of each load generator (JMeter)")
+    rs.add_argument("--gen-memory", metavar="MEM", help="memory of each load generator")
+    rs.add_argument("--gen-heap", metavar="SIZE", help="Java heap of JMeter, for example 3g (at most 80%% of --gen-memory)")
+    rs.add_argument("--docker-memory", metavar="GB", help="memory of Docker (WSL 2, Windows), for example 12GB")
+    rs.add_argument("--docker-cpus", type=int, metavar="N", help="CPUs of Docker (WSL 2, Windows)")
+    rs.add_argument("--reset", action="store_true",
+                    help="forget the values saved for the application and the generators (back to the YAML files)")
+    rs.set_defaults(fn=cmd_resources)
     return p
 
 
@@ -362,6 +394,9 @@ def main(argv=None) -> int:
     shell.VERBOSE = shell.VERBOSE or args.verbose
     try:
         lab = load_lab(args.config)
+        if args.cmd in ("up", "deploy", "run", "stress") and lab["_resources"]:
+            info(dim(f"CPU and memory set with {cmd_name()} resources ({resources_path().name}): see "
+                     f"{cmd_name()} resources"))
         return args.fn(lab, args) or 0
     except LabError as e:
         error(str(e))

@@ -3,6 +3,7 @@ results/*
 apps/*
 !apps/.gitkeep
 secrets/
+config/resources.yaml
 .morfeo-state.json
 __pycache__/
 *.pyc
