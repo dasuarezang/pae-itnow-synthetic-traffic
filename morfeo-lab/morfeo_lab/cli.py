@@ -13,7 +13,7 @@ from .console import error, hint, kv, ok, step, warn
 from .errors import LabError
 from .paths import rel
 from .killswitch import kill_running
-from .run import finalize_scenario, open_in_browser, parse_properties, run, run_summaries, stop_running
+from .run import finalize_scenario, open_in_browser, parse_properties, run, run_summaries, stop_running, stress
 from .shell import cmd_name
 from .units import slug
 
@@ -35,6 +35,7 @@ Application
 Tests
   validate [plans...]          check plans without a cluster (--json for CI)
   run [plans...]               run plans against the deployed application
+  stress <plan>                stress test with the load set live on a control panel (sliders); see --endpoint
   stop                         stop the running test (from any terminal); the results are kept
   kill                         emergency: kill the load generators at once; the results are lost
 
@@ -113,6 +114,31 @@ def cmd_run(lab, args):
                reset=not args.no_reset, fresh=args.fresh, keep_job=args.keep_job, open_page=args.open,
                baseline=args.baseline, jmeter_report=not args.no_jmeter_report,
                properties=parse_properties(args.prop), autostop=not args.no_autostop)
+
+
+def cmd_stress(lab, args):
+    return stress(lab, args.plan, target=args.application, generators=_generators_arg(args.generators), tag=args.tag,
+                  endpoint=args.endpoint, keep_job=args.keep_job, open_page=args.open,
+                  jmeter_report=not args.no_jmeter_report, properties=parse_properties(args.prop),
+                  autostop=args.autostop, auto=_auto_args(args))
+
+
+def _auto_args(args) -> dict | None:
+    if not args.auto:
+        for flag in ("start", "step", "hold", "max_error_pct", "max_p95_ms"):
+            if getattr(args, flag) is not None:
+                raise LabError(f"--{flag.replace('_', '-')} is an option of the automatic staircase: add --auto")
+        return None
+    auto = {"start": 1.0 if args.start is None else args.start, "step": 0.5 if args.step is None else args.step,
+            "hold_s": 60 if args.hold is None else args.hold,
+            "max_error_pct": 5.0 if args.max_error_pct is None else args.max_error_pct}
+    if args.max_p95_ms is not None:
+        auto["max_p95_ms"] = args.max_p95_ms
+    if auto["start"] < 0 or auto["step"] <= 0 or not 5 <= auto["hold_s"] <= 3600:
+        raise LabError("--start must be 0 or more, --step more than 0 and --hold between 5 and 3600 seconds")
+    if not 0 <= auto["max_error_pct"] < 100 or (args.max_p95_ms is not None and args.max_p95_ms <= 0):
+        raise LabError("--max-error-pct must be from 0 to less than 100 and --max-p95-ms more than 0")
+    return auto
 
 
 def cmd_stop(lab, args):
@@ -266,6 +292,35 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-autostop", action="store_true",
                    help="do not stop the test when the server fails (autostop in config/lab.yaml)")
     r.set_defaults(fn=cmd_run)
+
+    st = sub.add_parser("stress", help="stress test with the load set live on the control panel")
+    st.add_argument("plan", help="a plan of `morfeo jmeter --mode live`")
+    st.add_argument("--endpoint", metavar="ENDPOINT",
+                    help="force only this endpoint (for example 'POST /api/retirada' or 'retirada'); default: all "
+                         "the traffic, with the share of the logs")
+    st.add_argument("--application", help="default: the application that is deployed")
+    st.add_argument("--generators", default="auto",
+                    help="generators that divide the load (each one has the threads of the plan, 1000 by default); "
+                         "auto means 1 here: ask for more when the panel says the generators are the limit")
+    st.add_argument("--tag", help="label added to the run name (default: stress)")
+    st.add_argument("--prop", action="append", metavar="NAME=VALUE",
+                    help="JMeter property passed to every generator (-JNAME=VALUE); repeatable")
+    st.add_argument("--auto", action="store_true",
+                    help="automatic staircase: from --start, add --step every --hold seconds until the server breaks "
+                         "(the global multiplier, or the one of --endpoint)")
+    st.add_argument("--start", type=float, help="--auto: first step, in x of the normal traffic (1)")
+    st.add_argument("--step", type=float, help="--auto: added at every step, in x of the normal traffic (0.5)")
+    st.add_argument("--hold", type=float, help="--auto: seconds each step lasts (60)")
+    st.add_argument("--max-error-pct", type=float,
+                    help="--auto: the server breaks above this %% of server errors for 10 s (5)")
+    st.add_argument("--max-p95-ms", type=float,
+                    help="--auto: ... or above this p95 for 10 s (default: the p95 objective of the application)")
+    st.add_argument("--autostop", action="store_true",
+                    help="stop the test when the server fails (off by default: the point is to push it)")
+    st.add_argument("--keep-job", action="store_true", help="keep the generator pods (debugging)")
+    st.add_argument("--open", action="store_true", help="open the results page when finished")
+    st.add_argument("--no-jmeter-report", action="store_true", help="skip the JMeter HTML report (faster)")
+    st.set_defaults(fn=cmd_stress)
 
     sp = sub.add_parser("stop", help="stop the running test; the results so far are kept")
     sp.add_argument("--reason", help="why, shown in the report and in Grafana")

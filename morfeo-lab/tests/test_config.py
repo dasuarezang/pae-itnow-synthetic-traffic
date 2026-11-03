@@ -73,7 +73,7 @@ class LabFile(Folder):
         p = self.write("lab.yaml", {"cluster": {"ports": {"grafana": 3100}}})
         lab = config.load_lab(str(p))
         self.assertEqual(lab["cluster"]["ports"], {"grafana": 3100, "prometheus": 9090, "app": 7070, "stop": 7071,
-                                           "kill": 7072})
+                                           "kill": 7072, "control": 7073})
 
 
 class ApplicationFile(Folder):

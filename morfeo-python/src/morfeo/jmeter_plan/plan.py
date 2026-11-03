@@ -46,6 +46,8 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote
 
+from morfeo.jmeter_plan import live
+
 DEFAULT_SEED = 42
 START_STATE = "START"
 END_STATE = "END"
@@ -76,6 +78,7 @@ DEFAULT_LATENCY_MARGIN_STEPS_S = 5.0
 VAR_MODEL = "morfeo_modelo"
 VAR_PREFIX = "morfeo_prefijo"
 VAR_POOL_PREFIX = "morfeo_prefijo_pool"
+VAR_RICH_PREFIX = "morfeo_prefijo_rico"
 VAR_SEED = "morfeo_semilla"
 VAR_USER = "morfeo_usuario"
 VAR_STATE = "morfeo_estado"
@@ -131,6 +134,10 @@ if (cache == null || !fuente.equals(cache.fuente)) {
                 textos[k] = l.collect { f -> [f[0] as String, f[1] as String, f[2], f[3]] }
             }
             m.textos = textos
+            // el mapa de JsonSlurper no admite varios hilos a la vez: el del modo en vivo, en tipos simples
+            m.vivo = j.vivo == null ? null : [sesiones_s: j.vivo.sesiones_s as double, clientes: j.vivo.clientes as double,
+                pool: j.vivo.pool as int, ricos: j.vivo.ricos as int, rico_ancho: j.vivo.rico_ancho as int,
+                dedicadas: j.vivo.dedicadas.collect { [estado: it.estado as int, sesiones_s: it.sesiones_s as double, pasos: it.pasos as int] }]
             cache = [fuente: fuente, m: m]
             props.put('morfeo.modelo', cache)
             log.info('MORFEO: modelo cargado con ' + m.estados.size() + ' estados')
@@ -148,6 +155,11 @@ Random rng = (Random) vars.getObject('morfeo_rng')
 if (rng == null) {
     String servidor = props.getProperty('__jm.D_TG', '').trim()
     long base = Long.parseLong(vars.get('morfeo_semilla').trim()) * 1000003L + Long.parseLong(args[0]) * 10007L + ctx.getThreadNum()
+    // Con varios generadores independientes (el lab), cada uno sortea sesiones distintas y da de alta ids distintos.
+    String generador = props.getProperty('morfeo_generator', '').trim()
+    if (!generador.isEmpty() && servidor.isEmpty()) {
+        servidor = 'g' + generador
+    }
     if (!servidor.isEmpty()) {
         base = base * 1000033L + servidor.hashCode()
         vars.put('morfeo_prefijo', vars.get('morfeo_prefijo') + '_' + servidor.replaceAll('[^A-Za-z0-9]', '-'))
@@ -502,6 +514,10 @@ ALL_SCRIPTS = (
     GROOVY_NUMBERS,
     GROOVY_SETUP_START,
     GROOVY_SETUP_NEXT,
+    live.GROOVY_LIVE_ARRIVAL,
+    live.GROOVY_LIVE_CONTROL,
+    live.GROOVY_LIVE_NEXT_STATE,
+    live.GROOVY_LIVE_SUMMARY,
 )
 
 
@@ -1523,6 +1539,9 @@ class Options:
     balance_aware: bool = True  # las retiradas son, casi siempre, una parte del saldo visto
     spend_known: float | None = None  # None: 1 - error_rate del endpoint
     spend_fraction: tuple[float, float] = DEFAULT_SPEND_FRACTION
+    live_seconds: int = live.DEFAULT_LIVE_SECONDS  # --mode live: lo que dura como mucho la prueba
+    rich_pool: int = live.DEFAULT_RICH_POOL  # --mode live: cuentas con saldo de sobra para los usuarios dedicados
+    requests_csv: Path | None = None  # --mode live: de aquí salen los clientes distintos por hora
 
     def latency_margin_s(self) -> float:
         if self.latency_margin is not None:
@@ -1666,6 +1685,13 @@ def convert(profile: dict[str, Any], endpoints_doc: dict[str, Any], opts: Option
     groups: list[Group] = []
     if opts.pool_only:
         pass  # el plan solo da de alta el pool: no hay grupos de sesiones
+    elif opts.mode == "live":
+        if users is not None:
+            warnings.append("--mode live usa las cuentas que el lab da de alta en la base de datos, no las de --requests")
+            users = None
+        if opts.hours is None:
+            warnings.append("--mode live: el tráfico normal (x1) es la media de las horas que llegan a un tercio de "
+                            "la hora pico; elige otras con --hours")
     elif opts.mode == "curve":
         groups, skipped = plan_curve(
             profile,
@@ -1699,17 +1725,29 @@ def convert(profile: dict[str, Any], endpoints_doc: dict[str, Any], opts: Option
                 "que no encuentren hilo libre se descartan"
             )
 
+    vivo = None
+    pool_size = opts.pool_size
+    if opts.mode == "live" and not opts.pool_only:
+        vivo = live.live_section(
+            profile, states, hours=opts.hours, pool=opts.pool_size or None, rich=opts.rich_pool,
+            session_s=mean_session_s(profile), mean_requests=mean_requests(profile), requests_csv=opts.requests_csv,
+        )
+        pool_size = vivo["pool"]
+        setup_spec = None   # las cuentas las da de alta el lab en la base de datos
+        pool_filter = None
     max_steps = opts.max_steps if opts.max_steps is not None else default_max_steps(profile)
     model = build_model(
         profile,
         chain,
-        pool_size=opts.pool_size,
+        pool_size=pool_size,
         max_steps=max_steps,
         numbers=numbers,
         texts=texts,
         users=users,
         spend_fraction=opts.spend_fraction,
     )
+    if vivo is not None:
+        model["vivo"] = vivo
     xml = render_plan(endpoints_doc, opts, specs, setup_spec, create_index, groups, model, tail)
     return Plan(
         xml=xml,
@@ -1744,6 +1782,17 @@ def render_plan(
             "Propiedades: protocol, host, port, pool_prefix, seed, connect_timeout, response_timeout."
         )
         title = "MORFEO: alta del pool"
+    elif "vivo" in model:
+        v = model["vivo"]
+        comments = (
+            f"Generado por morfeo jmeter --mode live a partir de profile.json ({len(specs)} estados) y endpoints.json "
+            f"({jar}). Carga regulada en vivo: x1 = {v['sesiones_h_x1']:.1f} sesiones/h (horas {format_hours(v['horas'])}), "
+            f"{v['rps_x1']:.4f} req/s. Cuentas: {v['pool']} del pool y {v['ricos']} con saldo de sobra, dadas de alta "
+            "por el lab. Propiedades: protocol, host, port, control_url (panel del lab) o stress_global y "
+            "stress_ep_<i>, morfeo_generator, morfeo_generators, pool_prefix, rich_prefix, seed, connect_timeout, "
+            "response_timeout."
+        )
+        title = "MORFEO: estrés en vivo"
     else:
         comments = (
             f"Generado por morfeo jmeter a partir de profile.json ({len(specs)} estados) y endpoints.json ({jar}). "
@@ -1764,6 +1813,7 @@ def render_plan(
         [
             (VAR_PREFIX, "${__P(run_prefix,jm${__time(yyyyMMddHHmmss,)})}"),
             (VAR_POOL_PREFIX, "${__P(pool_prefix," + DEFAULT_POOL_PREFIX + ")}"),
+            *([(VAR_RICH_PREFIX, "${__P(rich_prefix," + live.DEFAULT_RICH_PREFIX + ")}")] if "vivo" in model else []),
             (VAR_SEED, "${__P(seed," + str(opts.seed) + ")}"),
             (VAR_MODEL, model_json(model)),
         ],
@@ -1833,6 +1883,12 @@ def render_plan(
             if spec.numbers or spec.texts:
                 sampler.add(jsr223("JSR223PreProcessor", "Valores del cuerpo", GROOVY_NUMBERS, f"s{i}"))
 
+    if "vivo" in model:
+        add_live_group(plan, opts, specs, create_index)
+        post = plan.add(thread_group("tearDown: resumen del modo en vivo", 1, kind="teardown", loops=1, duration_s=None, delay_s=0))
+        post.add(flow_action("Resumen del modo en vivo")).add(
+            jsr223("JSR223PreProcessor", "Llegadas empezadas y descartadas", live.GROOVY_LIVE_SUMMARY))
+
     if groups:
         # tearDown: resumen de llegadas por grupo. No envía peticiones, así que no
         # deja nada en trafico.json ni en results.jtl.
@@ -1846,6 +1902,41 @@ def render_plan(
     ET.indent(root, space="  ")
     text = ET.tostring(root, encoding="unicode")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n' + text + "\n").encode("utf-8")
+
+
+def live_arrival_script() -> str:
+    script = live.GROOVY_LIVE_ARRIVAL.replace("{loader}", GROOVY_LOADER)
+    for token, value in (("REFRESCO", live.CONTROL_REFRESH_MS), ("ESPERA_MAX", live.MAX_IDLE_WAIT_MS),
+                         ("RESINCRONIZAR", live.RESYNC_MS), ("RESUMEN", live.SUMMARY_MS)):
+        script = script.replace(token, f"{value}L")
+    return script + live.GROOVY_LIVE_CONTROL + GROOVY_SAMPLE_ROW
+
+
+def add_live_group(plan: Node, opts: Options, specs: list[RequestSpec], create_index: int) -> None:
+    """El grupo de hilos del modo en vivo: llegadas reguladas por el panel, sesiones Markov y usuarios dedicados."""
+    tg = plan.add(
+        thread_group(
+            f"estrés en vivo: {opts.max_threads} hilos por generador, hasta {opts.live_seconds} s",
+            opts.max_threads, kind="normal", loops=-1, duration_s=opts.live_seconds, delay_s=0,
+        )
+    )
+    tg.add(response_assertion("2xx, 3xx y 4xx son respuestas válidas; 5xx es fallo", "[234][0-9][0-9]"))
+    start = tg.add(flow_action("Llegada (sesión o usuario dedicado)"))
+    start.add(jsr223("JSR223Timer", "Llegada en vivo (multiplicadores del panel; morfeo_generators)",
+                     live_arrival_script(), "1"))
+    loop = tg.add(Node("WhileController", "WhileController", "WhileControllerGui", "Peticiones de la sesión"))
+    loop.prop("string", "WhileController.condition", var_ref(VAR_CONTINUE))
+    loop.add(jsr223("JSR223Timer", "Tiempo de espera (think time)", GROOVY_THINK_TIME))
+    loop.add(jsr223("JSR223PostProcessor", "Siguiente estado (Markov o el mismo endpoint)",
+                    live.GROOVY_LIVE_NEXT_STATE + GROOVY_SAMPLE_ROW))
+    switch = loop.add(Node("SwitchController", "SwitchController", "SwitchControllerGui", "Petición del estado actual"))
+    switch.prop("string", "SwitchController.value", var_ref(VAR_STATE))
+    for i, spec in enumerate(specs):
+        sampler = switch.add(http_sampler(spec, spec.name))
+        if i == create_index:
+            sampler.add(jsr223("JSR223PreProcessor", "Id nuevo para el alta", GROOVY_NEW_USER))
+        if spec.numbers or spec.texts:
+            sampler.add(jsr223("JSR223PreProcessor", "Valores del cuerpo", GROOVY_NUMBERS, f"s{i}"))
 
 
 def flow_action(name: str) -> Node:

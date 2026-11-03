@@ -28,13 +28,13 @@ from ..units import num, parse_duration
 
 BY_TEXT = {"autostop": "stopped automatically", "terminal": "stopped with morfeo-lab stop",
            "grafana": "stopped from the stop page (Grafana)", "ctrl_c": "stopped with Ctrl+C",
-           "time_limit": "stopped at the lab time limit"}
+           "time_limit": "stopped at the lab time limit", "stress": "stopped by the automatic staircase"}
 BY_HAND = ("ctrl_c", "terminal", "grafana")   # a person stopped it: the rest of the run is skipped too
 
 
 @dataclass
 class StopRequest:
-    by: str                                # autostop | terminal | grafana | ctrl_c | time_limit
+    by: str                                # autostop | terminal | grafana | ctrl_c | time_limit | stress
     reason: str                            # one sentence a person reads
     at: float = field(default_factory=time.time)
     endpoint: str | None = None            # autostop: the endpoint with most server errors in the window
@@ -218,10 +218,14 @@ class StopServer:
         with self.lock:
             self.scenario, self.requested = scenario, None
 
-    def request(self, by: str, reason: str):
+    def request(self, by: str, reason: str) -> bool:
+        """Ask the running scenario to stop; False when no scenario is running yet (the caller may try again)."""
         with self.lock:
-            if self.scenario is not None and self.requested is None:
+            if self.scenario is None:
+                return False
+            if self.requested is None:
                 self.requested = StopRequest(by, reason)
+            return True
 
     def take(self) -> StopRequest | None:
         with self.lock:
