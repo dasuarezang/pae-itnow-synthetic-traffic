@@ -19,14 +19,22 @@ $Launcher = if ((Get-Location).Path.TrimEnd('\') -eq $Root.TrimEnd('\')) { ".\mo
 
 function Fail($msg) { Write-Host "  x $msg" -ForegroundColor Red; exit 2 }
 
+# Runs a check such as `docker image inspect` with no output and says whether it succeeded. Windows PowerShell 5.1
+# (the one morfeo.cmd starts) turns what a native command writes to stderr into an error when the stream is
+# redirected, and with "Stop" the script would end on the first "No such image" before looking at the exit code.
+function Test-Native([scriptblock]$Command) {
+    $ErrorActionPreference = "Continue"
+    & $Command *> $null
+    return $LASTEXITCODE -eq 0
+}
+
 if ($args.Count -eq 0 -or $args[0] -in @("help", "-h", "--help")) {
     Get-Content (Join-Path $Root "morfeo.ps1") | Select-Object -Skip 1 -First 12
     exit 0
 }
 
 # ---------------------------------------------------------------- Docker
-docker info --format "{{.ServerVersion}}" *> $null
-if ($LASTEXITCODE -ne 0) {
+if (-not (Test-Native { docker info --format "{{.ServerVersion}}" })) {
     Fail "Docker is not running. Open Docker Desktop, wait until it says 'Engine running' and try again."
 }
 
@@ -52,8 +60,7 @@ if ($args[0] -eq "load") {
 }
 
 # ---------------------------------------------------------------- the tools image
-docker image inspect $Image *> $null
-if ($LASTEXITCODE -ne 0) {
+if (-not (Test-Native { docker image inspect $Image })) {
     Write-Host "  The image $Image is not in Docker: building it (needs the internet, about 2 minutes)."
     Write-Host "  Without the internet, load a bundle first: $Launcher load <folder>"
     docker build -t $Image (Join-Path $Root "docker")
@@ -61,8 +68,12 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # the kind network: the container reaches the cluster by the names of its nodes (morfeo_lab/container.py)
-docker network inspect kind *> $null
-if ($LASTEXITCODE -ne 0) { docker network create kind *> $null }
+if (-not (Test-Native { docker network inspect kind })) {
+    # another launcher may create it at the same moment: only a network that is still missing is a failure
+    if (-not (Test-Native { docker network create kind }) -and -not (Test-Native { docker network inspect kind })) {
+        Fail "Could not create the Docker network 'kind'"
+    }
+}
 
 # ---------------------------------------------------------------- folders and paths
 $Cwd = (Get-Location).Path
