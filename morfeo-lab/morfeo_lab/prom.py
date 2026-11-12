@@ -19,8 +19,11 @@ def app_queries(ns_app: str, ns_gen: str) -> dict:
         "app_cpu_throttled_ratio": (
             f'sum(rate(container_cpu_cfs_throttled_periods_total{{{app}}}[30s]))'
             f' / clamp_min(sum(rate(container_cpu_cfs_periods_total{{{app}}}[30s])), 1e-9)'),
-        "app_memory_bytes": f'sum(container_memory_working_set_bytes{{{app}}})',
-        "app_memory_limit_bytes": f'sum(container_spec_memory_limit_bytes{{{app}}})',
+        # one series per replica, and only replicas that still have a limit (as the Grafana panel): after a deploy
+        # --restart cAdvisor keeps the memory of the old containers for a while, and a plain sum went above the limit
+        "app_memory_bytes": (f'sum(max by (pod) (container_memory_working_set_bytes{{{app}}})'
+                             f' and on (pod) container_spec_memory_limit_bytes{{{app}}})'),
+        "app_memory_limit_bytes": f'sum(max by (pod) (container_spec_memory_limit_bytes{{{app}}}))',
         "db_cpu_cores": f'sum(rate(container_cpu_usage_seconds_total{{{db}}}[30s]))',
         "db_cpu_limit_cores": f'sum(container_spec_cpu_quota{{{db}}}) / 100000',
         "jvm_heap_used_bytes": 'sum(jvm_memory_used_bytes{target!="",area="heap"})',

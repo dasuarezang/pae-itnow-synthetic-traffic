@@ -25,7 +25,7 @@ meaning. Adding keys does not change it, so readers must ignore keys they do not
 |---|---|
 | `schema_version`, `producer`, `lab_version`, `run_id`, `started_at`, `wall_clock_s` | identity |
 | `interrupted` | `true` when the test was stopped before its end (by hand or automatically): the figures cover what ran until then |
-| `stop` | who stopped it and why, or `null`: `by` (`autostop`, `terminal`, `grafana`, `ctrl_c`, `time_limit`, or `lab_error` when the lab itself could not follow the test), `reason`, `at` (Unix time), and for `autostop` the `endpoint`, `code` and `window` that triggered it |
+| `stop` | who stopped it and why, or `null`: `by` (`autostop`, `terminal`, `grafana`, `ctrl_c`, `time_limit`, `stress` (the automatic staircase of the stress mode), or `lab_error` when the lab itself could not follow the test), `reason`, `at` (Unix time), and for `autostop` the `endpoint`, `code` and `window` that triggered it |
 | `failure` | where the server started to fail, or `null` when nothing failed and nobody stopped the test (see below) |
 | `verdict` | `PASS`, `PASS_WITH_WARNINGS` or `FAIL` |
 | `scenario` | what the plan asks for: model, duration, ramp-up, peak users or rate, thread groups, endpoints, how the load is divided |
