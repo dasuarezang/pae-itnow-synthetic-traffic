@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1
+
+- **Grafana "now" figures while a test runs.** The `Live view` and `JMeter view` links that `run` (and `stress`)
+  print now end at `now` and refresh every 5 s. They used a fixed range up to the planned end of the test, and Grafana
+  evaluates the "now" figures (users, requests/s, mean response time and server errors now) at the end of the range:
+  with an end in the future they stayed empty until the last minutes of the test, and always in a test that stopped
+  earlier. The link in the results keeps the fixed range of the test.
+- **The Windows launcher on its first use** (`morfeo.ps1`): in Windows PowerShell 5.1 it stopped when the tools image
+  or the `kind` network did not exist yet, and with Docker closed, instead of building the image, creating the network
+  or saying that Docker is not running.
+
 ## 1.5.0
 
 ### MORFEO with only Docker, and without the internet
