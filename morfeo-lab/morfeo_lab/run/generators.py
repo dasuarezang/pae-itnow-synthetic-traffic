@@ -18,6 +18,22 @@ from ..units import fmt_duration, ms, num, plural
 from .stop import BY_TEXT, AutoStop, StopRequest, StopServer
 
 STOP_TIMEOUT = 180   # seconds the generators have to stop after a stop request
+POLL_GIVE_UP = 120   # seconds of polls that cannot even start before watch() gives up (the test is then stopped)
+
+
+class PollFailed(LabError):
+    """The lab could not follow the test (not the test failing): `run` stops it and keeps the results. `stop` is a
+    stop that was already requested when it happened (its reason is kept), or None."""
+
+    def __init__(self, message: str, stop: StopRequest | None = None):
+        super().__init__(message)
+        self.stop = stop
+
+
+def out_of_resources(e: BaseException) -> bool:
+    """A command or thread that could not even start (the machine is short of threads or processes), as opposed to
+    a LabError of the lab itself (a generator pod that died, the emergency button...), which is also a RuntimeError."""
+    return isinstance(e, (RuntimeError, OSError)) and not isinstance(e, LabError)
 
 
 # ====================================================================== files in and out of a pod
@@ -116,8 +132,17 @@ class GeneratorPod:
 
 
 def in_parallel(fn, items):
-    with ThreadPoolExecutor(max_workers=max(1, len(items))) as ex:
-        return list(ex.map(fn, items))
+    """fn on every item at once. When the machine cannot start the threads for it, one by one in this thread: the
+    calls this is used for (stop, touch, collect) can be repeated, so the results of a test are never lost for it."""
+    items = list(items)
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, len(items))) as ex:
+            return list(ex.map(fn, items))
+    except RuntimeError as e:
+        if not out_of_resources(e) or "thread" not in str(e):
+            raise
+        warn(f"Could not start threads ({e}): doing it one generator at a time")
+        return [fn(item) for item in items]
 
 
 # ====================================================================== starting them
@@ -357,13 +382,28 @@ def watch(kube: Kube, stats: LiveStats | None, job: str, ns: str, gens: list[Gen
     tick, finished = 0, 0
     stop = stopped
     stop_deadline = time.time() + STOP_TIMEOUT if stop else None
+    # One pool for the whole test, created before the load: under a heavy load the lab must not need new threads
+    # every 5 s just to ask the generators how they are (that is where a run with 30,000 users failed).
+    pool = ThreadPoolExecutor(max_workers=max(1, generators))
+    failing_since: float | None = None   # polls that could not even start, since when
+
+    def each(fn, items):
+        return list(pool.map(fn, items))
 
     def send(req: StopRequest, message: str):
         nonlocal stop, stop_deadline
         stop, stop_deadline = req, time.time() + STOP_TIMEOUT
         LIVE.stop()
         warn(message)
-        in_parallel(lambda sh: sh.request_stop(req.payload()), gens)
+        stop_all(gens)
+
+    def stop_all(targets):
+        # a request that cannot even be sent now is sent again on the next poll (the `missing` ones below)
+        try:
+            each(lambda sh: sh.request_stop(stop.payload()), targets)
+        except (RuntimeError, OSError) as e:
+            if not out_of_resources(e):
+                raise
 
     try:
         while True:
@@ -371,7 +411,27 @@ def watch(kube: Kube, stats: LiveStats | None, job: str, ns: str, gens: list[Gen
                 send(req, (f"{req.reason}: stopping the load" if req.by == "stress" else "Stop requested on the stop page:"
                            " stopping the load") + "; the results so far are kept.")
             if tick % 5 == 0 or (stats and stats.load_start is None):
-                polled = in_parallel(lambda sh: sh.poll(), gens)
+                try:
+                    polled = each(lambda sh: sh.poll(), gens)
+                except (RuntimeError, OSError) as e:
+                    if not out_of_resources(e):   # a LabError (a generator died, the emergency button) as before
+                        raise
+                    # the poll could not even start (no thread or process for it): the test goes on, so try again
+                    # in 5 s, and only give up when it keeps failing
+                    now = time.time()
+                    if failing_since is None:
+                        failing_since = now
+                        LIVE.stop()
+                        warn(f"Could not ask the generators how they are ({e}); trying again")
+                    elif now - failing_since > POLL_GIVE_UP:
+                        raise PollFailed(f"Could not ask the generators how they are for {POLL_GIVE_UP} s: {e}",
+                                         stop=stop) from e
+                    time.sleep(5)
+                    continue
+                if failing_since is not None:
+                    LIVE.stop()
+                    warn(f"The generators answer again (after {fmt_duration(time.time() - failing_since)})")
+                failing_since = None
                 finished = sum(1 for d, _, _, _ in polled if d)
                 texts = [txt for _, _, txt, _ in polled]
                 if stats:
@@ -390,7 +450,7 @@ def watch(kube: Kube, stats: LiveStats | None, job: str, ns: str, gens: list[Gen
                     # a request that did not reach a pod (an exec that failed or timed out) is sent again
                     missing = [sh for sh, (done, _, _, st) in zip(gens, polled) if not done and st is None]
                     if missing:
-                        in_parallel(lambda sh: sh.request_stop(stop.payload()), missing)
+                        stop_all(missing)
                 else:
                     held = next((StopRequest.parse(st) for _, _, _, st in polled if st), None)
                     if held is not None:   # `morfeo-lab stop` wrote it in some pods: make sure every pod has it
@@ -414,3 +474,4 @@ def watch(kube: Kube, stats: LiveStats | None, job: str, ns: str, gens: list[Gen
             time.sleep(1)
     finally:
         LIVE.stop()
+        pool.shutdown(wait=False, cancel_futures=True)   # a poll still stuck in kubectl ends by its own timeout
