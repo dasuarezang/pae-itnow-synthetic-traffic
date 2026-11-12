@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from morfeo_lab.run import generators
-from morfeo_lab.run.stop import AutoStop, StopRequest, StopServer
+from morfeo_lab.run.stop import BY_TEXT, AutoStop, StopRequest, StopServer
 
 CFG = {"enabled": True, "window": "10s", "server_error_pct": 1.0, "min_errors": 3}
 
@@ -277,6 +277,56 @@ class Watch(unittest.TestCase):
         stop = self.run_watch(gen, stop_page=page)
         self.assertEqual(stop.by, "grafana")
         self.assertEqual(StopRequest.parse(gen.stop).by, "grafana")
+
+    def test_a_poll_that_cannot_even_start_does_not_end_the_test(self):
+        # a run with 30,000 users once got "can't start new thread" while polling: the test must go on
+        gen = FakeGen([(i * 100, 0) for i in range(40)])
+        base, calls = gen.poll, []
+
+        def poll():
+            calls.append(1)
+            if len(calls) in (2, 3):
+                raise RuntimeError("can't start new thread")
+            done, s, txt, st = base()
+            return gen.i > 10, s, txt, st
+        gen.poll = poll
+        self.assertIsNone(self.run_watch(gen))   # finished by itself, no exception
+        self.assertGreater(len(calls), 3)
+
+    def test_polls_that_keep_failing_give_up(self):
+        gen = FakeGen([(0, 0)])
+
+        def poll():
+            raise RuntimeError("can't start new thread")
+        gen.poll = poll
+        with self.assertRaises(generators.PollFailed):
+            self.run_watch(gen)
+        self.assertGreater(self.clock[0] - 1000.0, generators.POLL_GIVE_UP)
+
+    def test_watch_starts_no_threads_while_the_test_runs(self):
+        import threading
+        gens = [FakeGen([(i * 100, 0) for i in range(30)]) for _ in range(4)]
+        for g in gens:
+            base = g.poll
+            g.poll = (lambda b, gen: lambda: (gen.i > 12, *b()[1:]))(base, g)
+        started, real_start = [], threading.Thread.start
+
+        def counting(self_):
+            started.append(self_)
+            real_start(self_)
+        threading.Thread.start = counting
+        self.addCleanup(setattr, threading.Thread, "start", real_start)
+        self.assertIsNone(self.run_watch(*gens))
+        self.assertLessEqual(len(started), len(gens))   # the pool's own workers only, never new ones per poll
+
+    def test_run_stops_and_collects_when_the_lab_cannot_follow_the_test(self):
+        # execute.py: a PollFailed/RuntimeError/OSError of watch() stops the generators one by one and goes on to
+        # collect the results (by="lab_error"), instead of losing the whole test
+        code = Path(generators.__file__).with_name("execute.py").read_text(encoding="utf-8")
+        block = code[code.index("except (PollFailed, RuntimeError, OSError)"):code.index("finally:", code.index("except (PollFailed"))]
+        self.assertIn('StopRequest("lab_error"', block)
+        self.assertIn("for g in gens:", block)
+        self.assertIn("lab_error", BY_TEXT)
 
 
 class Exporter(unittest.TestCase):
