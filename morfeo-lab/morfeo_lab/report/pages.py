@@ -30,7 +30,8 @@ CLASS_TEXT = {"server_5xx": "Server 5xx", "network": "No response", "assertion":
               "client_4xx": "Client 4xx"}
 STOP_TEXT = {"autostop": "Stopped automatically", "terminal": "Stopped by hand (morfeo-lab stop)",
              "grafana": "Stopped by hand (stop page, Grafana)", "ctrl_c": "Stopped by hand (Ctrl+C)",
-             "time_limit": "Stopped at the lab time limit"}
+             "time_limit": "Stopped at the lab time limit",
+             "stress": "Stopped by the automatic staircase", "lab_error": "Stopped: the lab could not follow the test"}
 SEVERITY_TEXT = {"critical": "critical", "serious": "serious", "warning": "warning", "info": "info", "good": "ok"}
 THEME_BUTTON = ('<button class="theme" id="theme-toggle" type="button" aria-label="Switch theme">'
                 '<span class="i-sun">☀</span><span class="i-moon">☾</span></button>')

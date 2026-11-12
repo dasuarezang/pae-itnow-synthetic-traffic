@@ -28,7 +28,8 @@ from ..prom import Prom, app_queries
 from ..scenario import Scenario, choose_generators, compile_bundle, load_text, secret_values
 from ..units import fmt_duration, parse_duration
 from .collect import collect_profile, jmeter_dashboard, log_offsets, pod_changes, redact, save_replica_logs
-from .generators import LiveStats, PollFailed, Roster, explain_jmeter_failure, in_parallel, wait_generators, watch
+from .generators import (LiveStats, PollFailed, Roster, explain_jmeter_failure, in_parallel, out_of_resources,
+                         wait_generators, watch)
 from .outputs import finalize
 from .stop import BY_TEXT, AutoStop, StopRequest, StopServer
 
@@ -74,6 +75,28 @@ def grafana_link(lab: dict, run_id: str, slug: str, t0: float, t1: float | None,
     to, refresh = ("now", "&refresh=5s") if t1 is None else (str(int(t1 * 1000)), "")
     return (f"{base.rstrip('/')}/d/{uid}/{page}?orgId=1&var-run={run_id}&var-scenario={slug}"
             f"&from={int(t0 * 1000)}&to={to}{refresh}")
+
+
+def stop_after_lab_error(e: PollFailed, wait, gens: list) -> StopRequest:
+    """The lab could not follow the test (a run with 30,000 users once could not even start a thread): the test is
+    fine, so stop it and keep what the generators measured instead of losing it all. A stop that was already
+    requested keeps its reason; otherwise it is `lab_error`. `wait(stop)` waits for the generators to stop (watch).
+    Nothing here needs a new thread: the stop goes to the generators one by one and there is no spinner."""
+    LIVE.stop()
+    first = (str(e).splitlines() or [type(e).__name__])[0]
+    stop = e.stop or StopRequest("lab_error", f"The lab could not follow the test ({first})")
+    warn(f"The lab could not follow the test ({first}): stopping the load; the results so far are kept.")
+    for g in gens:
+        try:
+            g.request_stop(stop.payload())
+        except (RuntimeError, OSError) as err:   # the wait below sends it again to the pods that did not get it
+            if not out_of_resources(err):
+                raise
+    try:
+        wait(stop)
+    except PollFailed as again:
+        warn(f"Could not follow the generators while they stop ({again}): collecting what they wrote so far")
+    return stop
 
 
 def job_name(run_id: str, slug: str) -> str:
@@ -238,23 +261,15 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
             warn("Stopping the load; the results so far are kept. Press Ctrl+C again to abort without results.")
             stop = StopRequest("ctrl_c", "Stopped by hand with Ctrl+C in the terminal")
             in_parallel(lambda g: g.request_stop(stop.payload()), gens)
-            with task("Stopping the generators", done="Generators stopped"):
-                # no `timeout`: the stop deadline of watch() bounds the wait and keeps what the generators wrote
-                watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, stopped=stop)
-        except (PollFailed, RuntimeError, OSError) as e:
-            # the lab itself could not follow the test (a run with 30,000 users once could not start a thread):
-            # the test is fine, so stop it and keep what the generators measured instead of losing it all
-            LIVE.stop()
-            first = (str(e).splitlines() or [type(e).__name__])[0]
-            stop = StopRequest("lab_error", f"The lab could not follow the test ({first})")
-            warn(f"{stop.reason}: stopping the load; the results so far are kept.")
-            for g in gens:   # one by one: the trouble may be that no new thread can be started
-                g.request_stop(stop.payload())
             try:
                 with task("Stopping the generators", done="Generators stopped"):
+                    # no `timeout`: the stop deadline of watch() bounds the wait and keeps what the generators wrote
                     watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, stopped=stop)
-            except (PollFailed, RuntimeError, OSError) as again:
+            except PollFailed as again:
                 warn(f"Could not follow the generators while they stop ({again}): collecting what they wrote so far")
+        except PollFailed as e:
+            stop = stop_after_lab_error(e, lambda req: watch(kube, None, job, ns_gen, gens, t_start, None, 0, None,
+                                                             max_duration, quiet=True, stopped=req), gens)
         finally:
             if stop_page:
                 stop_page.running(None)
