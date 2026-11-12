@@ -28,7 +28,7 @@ from ..prom import Prom, app_queries
 from ..scenario import Scenario, choose_generators, compile_bundle, load_text, secret_values
 from ..units import fmt_duration, parse_duration
 from .collect import collect_profile, jmeter_dashboard, log_offsets, pod_changes, redact, save_replica_logs
-from .generators import LiveStats, Roster, explain_jmeter_failure, in_parallel, wait_generators, watch
+from .generators import LiveStats, PollFailed, Roster, explain_jmeter_failure, in_parallel, wait_generators, watch
 from .outputs import finalize
 from .stop import BY_TEXT, AutoStop, StopRequest, StopServer
 
@@ -241,6 +241,20 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
             with task("Stopping the generators", done="Generators stopped"):
                 # no `timeout`: the stop deadline of watch() bounds the wait and keeps what the generators wrote
                 watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, stopped=stop)
+        except (PollFailed, RuntimeError, OSError) as e:
+            # the lab itself could not follow the test (a run with 30,000 users once could not start a thread):
+            # the test is fine, so stop it and keep what the generators measured instead of losing it all
+            LIVE.stop()
+            first = (str(e).splitlines() or [type(e).__name__])[0]
+            stop = StopRequest("lab_error", f"The lab could not follow the test ({first})")
+            warn(f"{stop.reason}: stopping the load; the results so far are kept.")
+            for g in gens:   # one by one: the trouble may be that no new thread can be started
+                g.request_stop(stop.payload())
+            try:
+                with task("Stopping the generators", done="Generators stopped"):
+                    watch(kube, None, job, ns_gen, gens, t_start, None, 0, None, max_duration, quiet=True, stopped=stop)
+            except (PollFailed, RuntimeError, OSError) as again:
+                warn(f"Could not follow the generators while they stop ({again}): collecting what they wrote so far")
         finally:
             if stop_page:
                 stop_page.running(None)
