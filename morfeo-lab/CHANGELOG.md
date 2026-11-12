@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.2
+
+- **`run` no longer loses a test when it cannot follow it.** With 30,000 users on one machine the process of `run`
+  failed with "can't start new thread" while asking the generators how they were, and the results and the report of
+  the test were lost. `run` now asks them with one pool of threads for the whole test, retries a poll that cannot
+  even start (every 5 s, giving up after 120 s), and when it gives up it stops the test and collects what the
+  generators measured: `stop.by` is then `lab_error` (new value in `summary.schema.json`).
+- **Grafana "Container memory" of the application** counts each running replica once. For a few minutes after a
+  `deploy --restart` or a restart it also added the memory of the old containers, and showed the replicas above their
+  limit.
+
 ## 1.5.1
 
 - **Grafana "now" figures while a test runs.** The `Live view` and `JMeter view` links that `run` (and `stress`)
