@@ -60,15 +60,20 @@ def prometheus(lab: dict, kube: Kube):
         yield prom   # outside the try: errors of the run itself must not be swallowed here
 
 
-def grafana_link(lab: dict, run_id: str, slug: str, t0: float, t1: float, view=SERVER) -> str | None:
-    """A Grafana view (dashboard.SERVER or dashboard.JMETER) of one scenario of a run."""
+def grafana_link(lab: dict, run_id: str, slug: str, t0: float, t1: float | None, view=SERVER) -> str | None:
+    """A Grafana view (dashboard.SERVER or dashboard.JMETER) of one scenario of a run.
+
+    With no end (t1 None) it is the live view of a test that is running: the range ends at 'now' and refreshes
+    every 5 s. Grafana evaluates the 'now' figures at the end of the range, and a planned end in the future has no
+    data yet, so a fixed end would leave them empty until the last minutes of the test."""
     mon = lab["monitoring"]
     if not (mon["enabled"] and mon["grafana"]):
         return None
     base = mon.get("grafana_url") or f"http://localhost:{lab['cluster']['ports']['grafana']}"
     uid, page, _ = view
+    to, refresh = ("now", "&refresh=5s") if t1 is None else (str(int(t1 * 1000)), "")
     return (f"{base.rstrip('/')}/d/{uid}/{page}?orgId=1&var-run={run_id}&var-scenario={slug}"
-            f"&from={int(t0 * 1000)}&to={int(t1 * 1000)}")
+            f"&from={int(t0 * 1000)}&to={to}{refresh}")
 
 
 def job_name(run_id: str, slug: str) -> str:
@@ -210,12 +215,12 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
                     tick += 1
                     tk.detail = fmt_duration(time.time() - waited)
         in_parallel(lambda g: g.touch(".go", check=True), gens[1:])
-        window = (t_start - 60, t_start + (planned or 600) + 60)
-        live = grafana_link(lab, run_id, s.slug, *window) if prom else None
+        # live links: up to 'now' (no end), so the 'now' figures have data while the test runs
+        live = grafana_link(lab, run_id, s.slug, t_start - 60, None) if prom else None
         ok("Test running")
         if live:
             kv("Live view", live)
-            kv("JMeter view", grafana_link(lab, run_id, s.slug, *window, view=JMETER))
+            kv("JMeter view", grafana_link(lab, run_id, s.slug, t_start - 60, None, view=JMETER))
         auto = AutoStop(autostop) if autostop else None
         kv("Stop", f"Ctrl+C · {cmd_name()} stop" + (f" · {stop_page.url}" if stop_page else ""))
         kv("Kill", f"{cmd_name()} kill · {kill_url(lab)}  (emergency: at once, the results are lost)")
