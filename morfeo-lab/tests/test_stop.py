@@ -8,8 +8,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from morfeo_lab.errors import LabError
 from morfeo_lab.run import generators
-from morfeo_lab.run.stop import AutoStop, StopRequest, StopServer
+from morfeo_lab.run.stop import BY_TEXT, AutoStop, StopRequest, StopServer
 
 CFG = {"enabled": True, "window": "10s", "server_error_pct": 1.0, "min_errors": 3}
 
@@ -277,6 +278,136 @@ class Watch(unittest.TestCase):
         stop = self.run_watch(gen, stop_page=page)
         self.assertEqual(stop.by, "grafana")
         self.assertEqual(StopRequest.parse(gen.stop).by, "grafana")
+
+    def test_a_poll_that_cannot_even_start_does_not_end_the_test(self):
+        # a run with 30,000 users once got "can't start new thread" while polling: the test must go on
+        gen = FakeGen([(i * 100, 0) for i in range(40)])
+        base, calls = gen.poll, []
+
+        def poll():
+            calls.append(1)
+            if len(calls) in (2, 3):
+                raise RuntimeError("can't start new thread")
+            done, s, txt, st = base()
+            return gen.i > 10, s, txt, st
+        gen.poll = poll
+        self.assertIsNone(self.run_watch(gen))   # finished by itself, no exception
+        self.assertGreater(len(calls), 3)
+
+    def test_polls_that_keep_failing_give_up(self):
+        gen = FakeGen([(0, 0)])
+
+        def poll():
+            raise RuntimeError("can't start new thread")
+        gen.poll = poll
+        with self.assertRaises(generators.PollFailed):
+            self.run_watch(gen)
+        self.assertGreater(self.clock[0] - 1000.0, generators.POLL_GIVE_UP)
+
+    def test_watch_starts_no_threads_while_the_test_runs(self):
+        import threading
+        gens = [FakeGen([(i * 100, 0) for i in range(30)]) for _ in range(4)]
+        for g in gens:
+            base = g.poll
+            g.poll = (lambda b, gen: lambda: (gen.i > 12, *b()[1:]))(base, g)
+        started, real_start = [], threading.Thread.start
+
+        def counting(self_):
+            started.append(self_)
+            real_start(self_)
+        threading.Thread.start = counting
+        self.addCleanup(setattr, threading.Thread, "start", real_start)
+        self.assertIsNone(self.run_watch(*gens))
+        self.assertLessEqual(len(started), len(gens))   # the pool's own workers only, never new ones per poll
+
+    def test_a_generator_that_died_is_not_taken_for_a_lab_that_cannot_follow(self):
+        # LabError is a RuntimeError: a dead generator pod (Roster) or the emergency button must still end the test
+        # as before, at once, and never be retried as "could not ask the generators"
+        gen = FakeGen([(0, 0)])
+        calls = []
+
+        def poll():
+            calls.append(1)
+            raise LabError("The generator gen-0 stopped before the end of the test")
+        gen.poll = poll
+        with self.assertRaises(LabError) as caught:
+            self.run_watch(gen)
+        self.assertNotIsInstance(caught.exception, generators.PollFailed)
+        self.assertEqual(len(calls), 1)
+
+    def test_giving_up_keeps_a_stop_already_requested(self):
+        gen = FakeGen([(i * 100, 0) for i in range(30)])
+        base, n = gen.poll, [0]
+
+        def poll():   # works once (so the stop page request is sent), then never again
+            n[0] += 1
+            if n[0] > 1:
+                raise OSError(11, "Resource temporarily unavailable")
+            return base()
+        gen.poll = poll
+        page = StopServer(0)
+        page.running("Demo")
+        page.request("grafana", "by hand")
+        with self.assertRaises(generators.PollFailed) as caught:
+            self.run_watch(gen, stop_page=page)
+        self.assertEqual(caught.exception.stop.by, "grafana")
+
+
+class LabError_(unittest.TestCase):
+    """execute.stop_after_lab_error and in_parallel when the machine is short of threads or processes."""
+
+    def test_a_previous_stop_keeps_its_reason_and_a_stop_that_cannot_be_sent_does_not_abort(self):
+        from morfeo_lab.run.execute import stop_after_lab_error
+        sent, waited = [], []
+
+        class Gen:
+            def __init__(self, fails):
+                self.fails = fails
+
+            def request_stop(self, payload):
+                if self.fails:
+                    raise OSError(11, "Resource temporarily unavailable")
+                sent.append(payload)
+        before = StopRequest("grafana", "by hand")
+        stop = stop_after_lab_error(generators.PollFailed("could not ask", stop=before), waited.append,
+                                    [Gen(True), Gen(False)])
+        self.assertIs(stop, before)                 # not relabelled as lab_error
+        self.assertEqual(len(sent), 1)              # the generator that could be reached got it
+        self.assertEqual(waited, [before])          # and the wait (watch) still ran: it resends to the others
+
+    def test_without_a_previous_stop_it_is_a_lab_error(self):
+        from morfeo_lab.run.execute import stop_after_lab_error
+
+        def wait(_):
+            raise generators.PollFailed("still nothing")   # tolerated: collect what there is
+        stop = stop_after_lab_error(generators.PollFailed("can't start new thread"), wait, [])
+        self.assertEqual(stop.by, "lab_error")
+        self.assertIn("lab_error", BY_TEXT)
+
+    def test_a_lab_error_while_stopping_is_not_hidden(self):
+        from morfeo_lab.run.execute import stop_after_lab_error
+
+        class Gen:
+            def request_stop(self, payload):
+                raise LabError("Program not found: 'kubectl'")
+        with self.assertRaises(LabError):
+            stop_after_lab_error(generators.PollFailed("x"), lambda s: None, [Gen()])
+
+    def test_in_parallel_goes_one_by_one_when_no_thread_can_start(self):
+        real = generators.ThreadPoolExecutor
+
+        class NoThreads:
+            def __init__(self, *a, **k):
+                raise RuntimeError("can't start new thread")
+        generators.ThreadPoolExecutor = NoThreads
+        self.addCleanup(setattr, generators, "ThreadPoolExecutor", real)
+        self.assertEqual(generators.in_parallel(lambda x: x * 2, [1, 2, 3]), [2, 4, 6])
+
+    def test_in_parallel_does_not_hide_a_lab_error(self):
+        def fn(x):
+            raise LabError("The generator gen-0 stopped before the end of the test")
+        with self.assertRaises(LabError):
+            generators.in_parallel(fn, [1, 2])
 
 
 class Exporter(unittest.TestCase):

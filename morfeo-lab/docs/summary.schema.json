@@ -17,7 +17,7 @@
       "description": "Who stopped the test and why; null when it ended by itself.",
       "required": ["by", "reason", "at"],
       "properties": {
-        "by": {"enum": ["autostop", "terminal", "grafana", "ctrl_c", "time_limit"]},
+        "by": {"enum": ["autostop", "terminal", "grafana", "ctrl_c", "time_limit", "stress", "lab_error"]},
         "reason": {"type": "string"},
         "at": {"type": "number", "description": "Unix time of the stop request."},
         "endpoint": {"type": ["string", "null"]},

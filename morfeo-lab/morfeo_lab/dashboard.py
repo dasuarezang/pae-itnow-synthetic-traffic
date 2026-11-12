@@ -486,9 +486,13 @@ def build(ns_app: str, prometheus_url: str, stop_url: str = "http://localhost:70
             target(f"sum(container_spec_cpu_quota{{{APP}}}) / 100000", "limit", "B")],
            "short", w=12, decimals=2, axis_label="cores", legend_calcs=["mean", "max"],
            overrides=[colored("used", C_USED), dashed("limit")]),
+        # one series per replica, and only replicas that still have a limit: for a few minutes after a deploy
+        # --restart or a restart, cAdvisor keeps the memory of the old container while its limit is gone, and a plain
+        # sum showed the replicas above their limit
         ts("Container memory",
-           [target(f"sum(container_memory_working_set_bytes{{{APP}}})", "used", "A"),
-            target(f"sum(container_spec_memory_limit_bytes{{{APP}}})", "limit", "B")],
+           [target(f"sum(max by (pod) (container_memory_working_set_bytes{{{APP}}}) "
+                   f"and on (pod) container_spec_memory_limit_bytes{{{APP}}})", "used", "A"),
+            target(f"sum(max by (pod) (container_spec_memory_limit_bytes{{{APP}}}))", "limit", "B")],
            "bytes", w=12, legend_calcs=["max"], overrides=[colored("used", C_MEM), dashed("limit")]),
     ], h=8)
 

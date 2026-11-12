@@ -39,6 +39,18 @@ class Dashboard(unittest.TestCase):
         self.jmeter = json.loads(files["injected-load.json"])
         self.both = (self.server, self.jmeter)
 
+    def test_container_memory_counts_each_live_replica_once(self):
+        # after a deploy --restart, cAdvisor keeps the memory of the old containers for a while: a plain sum put the
+        # replicas above their limit; one series per pod, and only pods that still have a limit
+        used = [e for t, e in queries_of(self.server, "container_memory_working_set_bytes") if t == "Container memory"]
+        self.assertEqual(len(used), 1)
+        self.assertIn("max by (pod) (container_memory_working_set_bytes", used[0])
+        self.assertIn("and on (pod) container_spec_memory_limit_bytes", used[0])
+        limits = [e for t, e in queries_of(self.server, "container_spec_memory_limit_bytes")
+                  if t == "Container memory" and "working_set" not in e]
+        self.assertEqual(len(limits), 1)
+        self.assertIn("max by (pod) (container_spec_memory_limit_bytes", limits[0])
+
     def test_two_views_with_stable_identities(self):
         self.assertEqual(self.server["uid"], "morfeo-load-tests")   # the run's "Live view" links point here
         self.assertEqual(self.jmeter["uid"], "morfeo-jmeter")
