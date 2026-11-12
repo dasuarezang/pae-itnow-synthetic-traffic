@@ -24,6 +24,7 @@ function Fail($msg) { Write-Host "  x $msg" -ForegroundColor Red; exit 2 }
 # redirected, and with "Stop" the script would end on the first "No such image" before looking at the exit code.
 function Test-Native([scriptblock]$Command) {
     $ErrorActionPreference = "Continue"
+    $global:LASTEXITCODE = $null   # a command that does not even start must not read the code of an earlier one
     & $Command *> $null
     return $LASTEXITCODE -eq 0
 }
@@ -34,6 +35,9 @@ if ($args.Count -eq 0 -or $args[0] -in @("help", "-h", "--help")) {
 }
 
 # ---------------------------------------------------------------- Docker
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    Fail "Docker is not installed (or 'docker' is not in the PATH): install Docker Desktop and open a new terminal."
+}
 if (-not (Test-Native { docker info --format "{{.ServerVersion}}" })) {
     Fail "Docker is not running. Open Docker Desktop, wait until it says 'Engine running' and try again."
 }
@@ -71,7 +75,7 @@ if (-not (Test-Native { docker image inspect $Image })) {
 if (-not (Test-Native { docker network inspect kind })) {
     # another launcher may create it at the same moment: only a network that is still missing is a failure
     if (-not (Test-Native { docker network create kind }) -and -not (Test-Native { docker network inspect kind })) {
-        Fail "Could not create the Docker network 'kind'"
+        Fail "Could not create the Docker network 'kind'. Run 'docker network create kind' to see why."
     }
 }
 
