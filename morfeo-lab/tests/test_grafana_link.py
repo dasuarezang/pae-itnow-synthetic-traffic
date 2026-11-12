@@ -27,6 +27,11 @@ class GrafanaLink(unittest.TestCase):
         self.assertTrue(url.endswith("&from=1000000&to=1600500"))
         self.assertNotIn("refresh", url)
 
+    def test_own_grafana_url(self):
+        lab = {**LAB, "monitoring": {"enabled": True, "grafana": True, "grafana_url": "http://grafana.example:3000/"}}
+        url = grafana_link(lab, "r1", "plan", 1000.0, None)
+        self.assertTrue(url.startswith("http://grafana.example:3000/d/morfeo-load-tests/load-tests?"))
+
     def test_no_grafana_no_link(self):
         lab = {**LAB, "monitoring": {"enabled": True, "grafana": False}}
         self.assertIsNone(grafana_link(lab, "r1", "plan", 1000.0, None))

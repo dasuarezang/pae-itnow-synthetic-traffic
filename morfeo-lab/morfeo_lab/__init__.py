@@ -1,3 +1,3 @@
 """MORFEO lab: runs JMeter test plans against Java applications on Kubernetes and measures them."""
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
