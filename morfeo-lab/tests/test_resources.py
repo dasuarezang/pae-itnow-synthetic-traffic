@@ -198,7 +198,20 @@ class Capacity(Lab):
         line = next(n for n in notes if n.startswith("Memory"))
         fixed = (resources.KUBERNETES_MEMORY + sum(resources.LAB_SERVICES_MEMORY.values()) + 768 * 2**20 + 2**30)
         self.assertIn(f"room for {int((16 * resources.GIB - fixed) // (2 * 2**30))} generators", line)
-        self.assertTrue(any(n.startswith("CPU: Docker has 8 CPUs; 4 generators") for n in notes))
+        # 8 CPUs minus the 0.1 of kindnet: three generators of 2 CPUs (four would ask for 8.1)
+        self.assertTrue(any(n.startswith("CPU: Docker has 8 CPUs; 3 generators") for n in notes), notes)
+
+    def test_generators_that_fit_count_the_cpu_kind_already_uses(self):
+        # measured in kind with 8 CPUs: eight generators of 1 CPU left one Pending ("Insufficient cpu"), eight of
+        # 900m all started
+        lab, t = self.lab(), config.load_target("bank-api", check_files=False)
+        for cpu, fit in (("1", 7), ("900m", 8), ("2", 3), ("7900m", 1)):
+            lab["generators"]["cpu"] = cpu
+            notes = resources.capacity(lab, t, docker_bytes=None, docker_cpus=8)
+            self.assertTrue(any(n.startswith(f"CPU: Docker has 8 CPUs; {fit} generator") for n in notes), (cpu, notes))
+        lab["generators"]["cpu"] = "8"   # every CPU of Docker: nothing is left for it on the node
+        notes = resources.capacity(lab, t, docker_bytes=None, docker_cpus=8)
+        self.assertTrue(any(n.startswith("! A generator asks for 8.0 CPUs") for n in notes), notes)
 
     def test_a_lab_that_does_not_fit_is_reported(self):
         lab = self.lab()
