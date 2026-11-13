@@ -136,8 +136,8 @@ def _auto_args(args) -> dict | None:
             "max_error_pct": 5.0 if args.max_error_pct is None else args.max_error_pct}
     if args.max_p95_ms is not None:
         auto["max_p95_ms"] = args.max_p95_ms
-    if auto["start"] < 0 or auto["step"] < 1 or not 5 <= auto["hold_s"] <= 3600:
-        raise LabError("--start must be 0 users or more, --step 1 user or more and --hold between 5 and 3600 seconds")
+    if auto["start"] < 1 or auto["step"] < 1 or not 5 <= auto["hold_s"] <= 3600:
+        raise LabError("--start must be 1 user or more, --step 1 user or more and --hold between 5 and 3600 seconds")
     if not 0 <= auto["max_error_pct"] < 100 or (args.max_p95_ms is not None and args.max_p95_ms <= 0):
         raise LabError("--max-error-pct must be from 0 to less than 100 and --max-p95-ms more than 0")
     return auto

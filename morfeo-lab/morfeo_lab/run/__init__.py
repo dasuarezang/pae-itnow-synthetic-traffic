@@ -201,7 +201,7 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                         return stop_running(lab, reason, by="stress", quiet=True) == 0
                     keeper = stresscontrol.Keeper(lab, kube, on_outcome=stop_at, **panel).start()
                     ok(f"Stress control panel: {stresscontrol.panel_url(lab)}   "
-                       f"{dim('(sliders: x1 is the normal traffic of the logs)')}")
+                       f"{dim('(sliders: users at once)')}")
                 sm = run_scenario(lab, t, s, run_dir, run_id, generators=generators, properties=properties,
                                   reset=reset, fresh=fresh, keep_job=keep_job, prom=prom,
                                   position=f"{i + 1}/{n} · " if n > 1 else "", baseline=base,

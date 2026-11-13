@@ -48,13 +48,14 @@ def classify(code: str, ok: bool) -> str:
 
 
 def live_users(path: str | None, now: float) -> int | None:
-    """The users inside this generator that a live plan (morfeo jmeter --mode live) writes every 2 s, or None: in a
-    live plan every thread is a user that is inside or waits outside, so the threads JMeter counts are not the users."""
+    """The users inside this generator that a live plan (morfeo jmeter --mode live) writes every 2 s, 0 when it
+    stopped writing, or None without the file: in a live plan every thread is a user that is inside or waits outside,
+    so the threads JMeter counts are not the users."""
     if not path:
         return None
     try:
         if now - os.path.getmtime(path) > LIVE_USERS_STALE_S:
-            return None
+            return 0   # the plan stopped writing (it is stopping): its threads are not users inside
         with open(path, encoding="utf-8") as fh:
             return max(0, int(fh.read().strip() or "0"))
     except (OSError, ValueError):

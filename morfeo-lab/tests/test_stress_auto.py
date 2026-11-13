@@ -444,6 +444,12 @@ class Report(unittest.TestCase):
             import shutil
             shutil.rmtree(folder / "raw")
             self.assertIsNone(breaking.analyse(folder)["endpoints"])
+            # a table that fails says so instead of passing for "no requests"
+            from unittest import mock
+            with mock.patch.object(breaking, "endpoint_steps", side_effect=KeyError("label")), \
+                    mock.patch.object(breaking, "warn") as warned:
+                self.assertIsNone(breaking.analyse(folder)["endpoints"])
+            self.assertIn("could not be made", warned.call_args[0][0])
 
     def test_after_a_person_takes_over_no_step_is_blamed(self):
         manual = {"outcome": "manual", "level": 3.0, "step_started": 1200, "detail": {"at": 1250, "level": 3.0}}

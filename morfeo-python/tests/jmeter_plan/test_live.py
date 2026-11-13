@@ -158,5 +158,23 @@ def test_a_user_whose_role_changes_ends_its_session_at_once():
 def test_the_think_time_is_cut_when_the_panel_changes_the_user():
     script = mj.live_think_script()
     assert "$" + "{" not in script
-    assert "rolCambiado(props, vars)" in script and "boolean rolCambiado" in script
+    assert "rolCambiado(props, vars, log)" in script and "boolean rolCambiado" in script
     assert "Thread.sleep(Math.min(falta, 500L))" in script and script.rstrip().endswith("}")
+    # the script sleeps the think time itself, so it must let go when JMeter stops the thread or the test ends
+    assert "!sigueVivo(hilo, ahora)" in script and "hilo.@running" in script and "hilo.getEndTime()" in script
+
+
+def test_users_reread_the_panel_even_when_all_threads_are_inside():
+    # with every thread inside nobody goes through the arrival script: the think time and the next state reread the
+    # panel themselves, or Focus would wait for a whole session
+    for script in (mj.live_think_script(), mj.live_next_state_script()):
+        assert "REFRESCO" not in script and f"> {live.CONTROL_REFRESH_MS}L && cerrojo.tryLock()" in script
+        assert "Map leerControl(" in script
+
+
+def test_jmeter_the_live_test_ends_on_time(tmp_path):
+    import time
+    plan = live_plan(max_threads=10, live_seconds=4)
+    t0 = time.monotonic()
+    _, rows, _ = run_jmeter(tmp_path, plan.xml, "-Jstress_global=10")
+    assert rows and time.monotonic() - t0 < 4 + 20   # JMeter's start and stop, not a whole think time per user

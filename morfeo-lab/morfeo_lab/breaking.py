@@ -16,6 +16,7 @@ import html
 import json
 from pathlib import Path
 
+from .console import warn
 from .stresscontrol import break_cause
 
 BREAK_WINDOW_S = 15        # the window the staircase looks at: the endpoints at the break are those 15 s
@@ -160,7 +161,8 @@ def analyse(folder: Path) -> dict | None:
     }
     try:
         report["endpoints"] = endpoint_steps(folder / "raw", steps, auto, stress.get("changes") or [])
-    except Exception:   # the requests of JMeter add detail; the report stands without them
+    except Exception as e:   # the requests of JMeter add detail; the report stands without them
+        warn(f"Breaking point: the table of endpoints could not be made ({type(e).__name__}: {e})")
         report["endpoints"] = None
     (folder / "breaking-point.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "breaking-point.html").write_text(page(report), encoding="utf-8")
