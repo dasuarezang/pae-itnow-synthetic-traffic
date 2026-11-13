@@ -23,6 +23,12 @@
   old model is gone, because users no longer depend on the answer time. `breaking-point.html` says with how many users
   the server broke.
 - **Starting point**: without `--auto`, `stress` starts with the users of the normal traffic of the logs (at least 1).
+- **`breaking-point.html` per endpoint**: a table with the p95 of every endpoint at every step and in the last 15 s
+  before the break, with the share of its requests above the objective and its server errors, from the requests
+  JMeter recorded; the verdict names the first endpoint above the objective and the slowest at the end. The point of
+  the project is to know which endpoints give way first, not only when the server does.
+- **Collecting the results** no longer loses a generator whose JMeter is still closing its log (GNU tar, "file changed
+  as we read it").
 
 ## 1.5.3
 

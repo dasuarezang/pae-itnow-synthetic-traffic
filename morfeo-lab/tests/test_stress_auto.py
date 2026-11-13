@@ -407,6 +407,44 @@ class Report(unittest.TestCase):
             self.assertTrue((folder / "breaking-point.json").exists())
 
 
+    def test_which_endpoints_give_way_first(self):
+        # two steps of 60 s and a break: /a stays fast; /b is fine at the first step, over 300 ms at the second, and
+        # with server errors at the break
+        rows = ["timeStamp,elapsed,label,responseCode,success,threadName,allThreads"]
+        def add(t0, t1, label, ms, code="200"):
+            for i in range(100):
+                ts = (t0 + (t1 - t0) * i / 100) * 1000
+                ok = "true" if code.startswith("2") else "false"
+                rows.append(f"{ts:.0f},{ms},{label},{code},{ok},estrés en vivo 1-{i},10")
+        add(1000, 1060, "GET /a", 20); add(1000, 1060, "POST /b", 50)
+        add(1060, 1120, "GET /a", 30); add(1060, 1120, "POST /b", 400)
+        add(1120, 1135, "GET /a", 40); add(1120, 1135, "POST /b", 900, code="503")
+        steps = [{"level": 10, "start": 1000, "end": 1060}, {"level": 15, "start": 1060, "end": 1120}]
+        stress = {"run": "r1", "scenario": "s", "changes": [{"t": 1000}],
+                  "auto": {"outcome": "break", "level": 20, "step_started": 1120, "steps": steps, "max_p95_ms": 300,
+                           "detail": {"at": 1135, "level": 20, "fail_pct": 50}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "raw" / "generator-0").mkdir(parents=True)
+            (folder / "raw" / "generator-0" / "kpi.jtl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+            (folder / "stress.json").write_text(json.dumps(stress), encoding="utf-8")
+            report = breaking.analyse(folder)
+            ep = report["endpoints"]
+            self.assertEqual(ep["windows"], ["10 users", "15 users", "break (20 users, last 15 s)"])
+            self.assertEqual(ep["order"], ["POST /b", "GET /a"])             # slowest at the end first
+            self.assertEqual((ep["first_over"]["endpoint"], ep["first_over"]["window"]), ("POST /b", "15 users"))
+            self.assertEqual(ep["table"]["POST /b"][2]["server_errors_pct"], 100.0)
+            self.assertEqual(ep["table"]["GET /a"][1]["over_pct"], 0.0)
+            v = breaking.verdict(report)
+            self.assertIn("First endpoint above 300 ms: POST /b", v)
+            page = (folder / "breaking-point.html").read_text(encoding="utf-8")
+            self.assertIn("Endpoints: which give way first", page)
+            self.assertIn("POST /b", page)
+            # without the requests of JMeter the report still stands
+            import shutil
+            shutil.rmtree(folder / "raw")
+            self.assertIsNone(breaking.analyse(folder)["endpoints"])
+
     def test_after_a_person_takes_over_no_step_is_blamed(self):
         manual = {"outcome": "manual", "level": 3.0, "step_started": 1200, "detail": {"at": 1250, "level": 3.0}}
         steps = [{"level": 2.0, "start": 1100, "end": 1200}]
