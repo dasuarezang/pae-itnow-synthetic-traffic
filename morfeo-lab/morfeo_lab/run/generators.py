@@ -126,8 +126,12 @@ class GeneratorPod:
         with tempfile.TemporaryDirectory(prefix="morfeo-tar-") as tmp:
             archive = Path(tmp) / "f.tar"
             with open(archive, "wb") as fh:
-                run_to_files(self.kube.k("exec", "-n", self.ns, self.pod, "--", "tar", "cf", "-", "-C", src, "."),
-                             stdout=fh, timeout=timeout)
+                # JMeter may still be closing its log when the results are copied (with thousands of threads it takes
+                # seconds): GNU tar copies it as it is and ends with 1 ("file changed as we read it"), which is not a
+                # failure here: what was written is in the archive
+                run_to_files(self.kube.k("exec", "-n", self.ns, self.pod, "--", "tar", "--warning=no-file-changed",
+                                         "-cf", "-", "-C", src, "."),
+                             stdout=fh, timeout=timeout, ok_codes=(0, 1))
             untar_file(archive, dst)
 
 
