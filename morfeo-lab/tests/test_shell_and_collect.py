@@ -84,3 +84,28 @@ class Redaction(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CopyWhileWritten(unittest.TestCase):
+    def test_exit_codes_that_are_not_a_failure(self):
+        # GNU tar ends with 1 when a file changed while it was copied (JMeter closing its log): the copy is good
+        cmd = [sys.executable, "-c", "import sys; sys.exit(1)"]
+        with self.assertRaises(LabError):
+            shell.run_to_files(cmd)
+        shell.run_to_files(cmd, ok_codes=(0, 1))
+        with self.assertRaises(LabError):
+            shell.run_to_files([sys.executable, "-c", "import sys; sys.exit(2)"], ok_codes=(0, 1))
+
+    def test_the_results_are_pulled_even_if_jmeter_still_writes_its_log(self):
+        calls = {}
+
+        def fake(cmd, **kw):
+            calls.update(cmd=cmd, ok=kw.get("ok_codes"))
+        kube = mock.Mock()
+        kube.k = lambda *a: list(a)
+        g = generators.GeneratorPod(kube, "ns", "pod", 0)
+        with mock.patch.object(generators, "run_to_files", side_effect=fake), \
+                mock.patch.object(generators, "untar_file"), tempfile.TemporaryDirectory() as tmp:
+            g.pull("/work/out", Path(tmp))
+        self.assertIn("--warning=no-file-changed", calls["cmd"])
+        self.assertEqual(calls["ok"], (0, 1))
