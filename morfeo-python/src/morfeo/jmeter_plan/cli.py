@@ -227,10 +227,12 @@ def build_plan_file(
         print(f"Tráfico normal (x1): {v['sesiones_h_x1']:.1f} sesiones/h, {v['rps_x1']:.4f} req/s, horas {format_hours(v['horas'])}.")
         for d in v["dedicadas"]:
             print(f"  {d['nombre']:<34} x1 = {d['rps_x1']:.4f} req/s")
-        print(f"Clientes en x1: {v['clientes']} por hora (de {v['clientes_de']}); con xm, {v['clientes']} x m cuentas activas.")
+        print(f"En usuarios a la vez, x1 son {v['usuarios_x1']:.2f} usuarios (sesiones/s x {v['sesion_s']:.0f} s de sesión): "
+              f"el panel del lab se mueve en usuarios. Clientes en x1: {v['clientes']} por hora (de {v['clientes_de']}).")
         print(f"Cuentas: {v['pool']} del pool ({DEFAULT_POOL_PREFIX}_p...) y {v['ricos']} con saldo de sobra "
               f"({live.DEFAULT_RICH_PREFIX}_p...); las da de alta el lab.")
-        print(f"Plan escrito en {out}: {opts.max_threads} hilos por generador, hasta {opts.live_seconds} s.")
+        print(f"Plan escrito en {out}: un usuario por hilo, hasta {opts.live_seconds} s. Los hilos los pone el lab "
+              f"según la memoria de cada generador ({opts.max_threads} si se ejecuta sin el lab).")
         print("Ejecútalo con: morfeo-lab stress " + str(out))
         return 0
     if plan.skipped_hours:

@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TRANSACTION = "Number of samples in transaction"   # responseMessage of a Transaction Controller sample
 FAILURES = ("server_5xx", "network", "assertion")   # server errors: what stops a test by itself
+LIVE_USERS_STALE_S = 10.0   # a live plan writes its users every 2 s: older than this, the plan is not running
 STALE_S = 30.0   # seconds without samples after which a JMeter process counts as finished (longer than a think time)
 BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
 THREAD_NAME = re.compile(r"^(.*) \d+-\d+$")   # JMeter names a thread '<thread group name> <group>-<thread>'
@@ -46,9 +47,25 @@ def classify(code: str, ok: bool) -> str:
     return "client_4xx" if c >= 400 else "assertion"
 
 
+def live_users(path: str | None, now: float) -> int | None:
+    """The users inside this generator that a live plan (morfeo jmeter --mode live) writes every 2 s, 0 when it
+    stopped writing, or None without the file: in a live plan every thread is a user that is inside or waits outside,
+    so the threads JMeter counts are not the users."""
+    if not path:
+        return None
+    try:
+        if now - os.path.getmtime(path) > LIVE_USERS_STALE_S:
+            return 0   # the plan stopped writing (it is stopping): its threads are not users inside
+        with open(path, encoding="utf-8") as fh:
+            return max(0, int(fh.read().strip() or "0"))
+    except (OSError, ValueError):
+        return None
+
+
 class Metrics:
-    def __init__(self, const_labels: dict[str, str], stages: dict[str, str], reload=None):
+    def __init__(self, const_labels: dict[str, str], stages: dict[str, str], reload=None, users_file: str | None = None):
         self.lock = threading.Lock()
+        self.users_file = users_file                   # the users inside, written by a live plan
         self.const = const_labels
         self.stages = stages                           # thread group name -> setup | main | teardown
         self.reload = reload                           # reads them again: the lab sends them after the pod started
@@ -130,7 +147,9 @@ class Metrics:
             w("# HELP morfeo_active_threads Virtual users currently active in this generator.\n")
             w("# TYPE morfeo_active_threads gauge\n")
             now = time.time()
-            active = sum(n for n, seen in self.threads_by_file.values() if now - seen < STALE_S)
+            active = live_users(self.users_file, now)
+            if active is None:
+                active = sum(n for n, seen in self.threads_by_file.values() if now - seen < STALE_S)
             w(f"morfeo_active_threads{{{c}}} {active if state == 1 else 0}\n")
             w("# HELP morfeo_generator_state 0 waiting, 1 running, 2 finished.\n")
             w("# TYPE morfeo_generator_state gauge\n")
@@ -297,7 +316,8 @@ def main():
     args = ap.parse_args()
 
     const = dict(kv.split("=", 1) for kv in args.label if "=" in kv)
-    metrics = Metrics(const, {}, lambda: Meta(args.meta).load().get("stages"))
+    metrics = Metrics(const, {}, lambda: Meta(args.meta).load().get("stages"),
+                      users_file=os.path.join(args.dir, "live-users.txt"))
     JtlTailer(args.dir, metrics).start()
     published = Meta(args.meta if const.get("generator", "0") == "0" else None)
     run_labels = ",".join(f'{k}="{_esc(v)}"' for k, v in const.items() if k != "generator")

@@ -122,11 +122,17 @@ class GeneratorPod:
                 run_to_files(self.kube.k("exec", "-i", "-n", self.ns, self.pod, "--", "tar", "xf", "-", "-C", dst_dir),
                              stdin=fh, timeout=timeout)
 
+    PULL_TAR = 'tar --warning=no-file-changed -cf - -C "$1" .; r=$?; [ "$r" -le 1 ] || exit "$r"'
+
     def pull(self, src: str, dst: Path, timeout=1800):
         with tempfile.TemporaryDirectory(prefix="morfeo-tar-") as tmp:
             archive = Path(tmp) / "f.tar"
             with open(archive, "wb") as fh:
-                run_to_files(self.kube.k("exec", "-n", self.ns, self.pod, "--", "tar", "cf", "-", "-C", src, "."),
+                # JMeter may still be closing its log when the results are copied (with thousands of threads it takes
+                # seconds): GNU tar copies it as it is and ends with 1 ("file changed as we read it"), which is not a
+                # failure here: what was written is in the archive. That 1 is accepted inside the pod, so a failure
+                # of kubectl exec itself (also 1: the pod is gone, no connection) is still a failure
+                run_to_files(self.kube.k("exec", "-n", self.ns, self.pod, "--", "sh", "-c", self.PULL_TAR, "pull", src),
                              stdout=fh, timeout=timeout)
             untar_file(archive, dst)
 

@@ -130,3 +130,22 @@ class Tail(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveUsers(unittest.TestCase):
+    """A live plan writes the users inside its generator: those are the users, not the threads JMeter counts."""
+
+    def test_the_users_of_a_live_plan_win_over_the_threads(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "live-users.txt"
+            m = exporter.Metrics({"run": "r"}, {}, users_file=str(path))
+            m.threads_by_file["kpi.jtl"] = (2000, time.time())   # 2000 threads ready, waiting or not
+            self.assertIn('morfeo_active_threads{run="r"} 2000', m.render(1))   # no file: the threads
+            path.write_text("37\n", encoding="utf-8")
+            self.assertIn('morfeo_active_threads{run="r"} 37', m.render(1))     # the users inside
+            old = time.time() - exporter.LIVE_USERS_STALE_S - 5
+            os.utime(path, (old, old))                                         # the plan is stopping: nobody inside
+            self.assertIn('morfeo_active_threads{run="r"} 0', m.render(1))
+            self.assertIsNone(exporter.live_users(str(Path(tmp) / "missing.txt"), time.time()))

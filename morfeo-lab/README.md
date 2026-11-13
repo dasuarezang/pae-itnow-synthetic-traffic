@@ -143,11 +143,14 @@ morfeo-lab open                        # open the results page of the last run
    from inside the cluster on `http://localhost:7072/kill`) or `morfeo-lab kill` kills the generators at once. The load
    stops in about a second, nothing is waited for, and the results of that test are lost.
    **Stress tests**: `morfeo-lab stress <plan>` runs a plan of `morfeo jmeter --mode live` with the load set live on a
-   control panel (`http://localhost:7073`, the blue **Stress control** button in Grafana). x1 is the normal traffic
-   of the logs; a global slider multiplies it keeping the share of every endpoint, and one slider per endpoint forces
-   that endpoint alone (`--endpoint 'POST /api/retirada'` starts with only it). There is no upper limit: push it until
-   the server breaks. With `--auto` it climbs by itself (`--start`, `--step`, `--hold`) until the server breaks or the
-   generators are the limit, and writes `breaking-point.html`: where it broke and what saturated first. The application needs `dependencies.postgres.stress_seed_sql` ([docs/TARGETS.md](docs/TARGETS.md)).
+   control panel (`http://localhost:7073`, the blue **Stress control** button in Grafana). The load is in **users at
+   once**: every thread of the generators is one user, inside or waiting outside. A global slider sets the users that
+   follow the sessions of the logs (the share of every endpoint is the one of the logs; the panel says how many times
+   the normal traffic that is), one slider per endpoint adds users that only call it, and **Focus** leaves one endpoint
+   alone (`--endpoint 'POST /api/retirada'` starts with only it). The top of the sliders is the users that fit in the
+   memory of the generators (`--max-users` sets a lower one). With `--auto` it climbs by itself in users (`--start`,
+   `--step`, `--hold`) until the server breaks or the next step does not fit in the generators, and writes
+   `breaking-point.html`: with how many users it broke and what saturated first. The application needs `dependencies.postgres.stress_seed_sql` ([docs/TARGETS.md](docs/TARGETS.md)).
 5. **`open`** shows the results; `open grafana` the live dashboards. `report <folder>` rebuilds the pages from the raw
    data (for instance after changing the objectives), and `compare <run> <run>` puts two runs side by side.
 
