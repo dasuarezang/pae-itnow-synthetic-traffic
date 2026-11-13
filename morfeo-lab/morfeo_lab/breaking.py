@@ -68,7 +68,7 @@ def saturation(metrics: dict) -> list[dict]:
 
 
 def _step_at(steps: list[dict], current: dict | None, t: float | None) -> float | None:
-    """The multiplier of the step that was running at time t (None after a person took the load over)."""
+    """The users of the step that was running at time t (None after a person took the load over)."""
     if t is None:
         return None
     for s in steps:
@@ -118,18 +118,18 @@ def verdict(report: dict) -> str:
     d = report.get("detail") or {}
     first = report.get("first_saturated")
     where = (f" First to saturate: {first['label'].lower()}"
-             + (f" at x{first['at_level']:g}" if first.get("at_level") is not None else "") + ".") if first else ""
+             + (f" with {first['at_level']:,.0f} users" if first.get("at_level") is not None else "") + ".") if first else ""
     if report.get("generator_first"):
         where += (" A load generator ran out of CPU" + (" before that" if first else "")
                   + ": the load it sent may be less than asked for, so read these figures with care.")
     if report["outcome"] == "break":
         healthy = d.get("last_healthy_level")
-        return (f"The server broke at x{d.get('level', 0):g} of the normal traffic"
+        return (f"The server broke with {d.get('level', 0):,.0f} users at once"
                 + (f" ({d['requested_rps']:.1f} req/s asked for)" if d.get("requested_rps") is not None else "")
                 + f": {break_cause(d)}"
-                + (f"; last healthy step x{healthy:g}" if healthy is not None else "") + "." + where)
+                + (f"; last healthy step {healthy:,.0f} users" if healthy is not None else "") + "." + where)
     if report["outcome"] == "generator_limit":
-        return (f"The load generators were the limit: the server was still healthy at x{d.get('level', 0):g}, and "
+        return (f"The load generators were the limit: the server was still healthy with {d.get('level', 0):,.0f} users, and "
                 f"the next step needs {d.get('users_needed') or 0:,.0f} users at once for {d.get('threads') or 0:,} "
                 "threads. Run again with more --generators to find the breaking point." + where)
     if report["outcome"] == "manual":
@@ -144,7 +144,7 @@ def _fmt(v, d=1, suffix=""):
 def page(report: dict) -> str:
     """A small self-contained page next to the other results of the scenario."""
     steps = "".join(
-        f"<tr><td>x{s['level']:g}</td><td>{_fmt(s.get('requested_rps'))}</td><td>{_fmt(s.get('rps'))}</td>"
+        f"<tr><td>{s['level']:,.0f} users</td><td>{_fmt(s.get('requested_rps'))}</td><td>{_fmt(s.get('rps'))}</td>"
         f"<td>{_fmt(s.get('p95_ms'), 0, ' ms')}</td><td>{_fmt(s.get('fail_pct'), 2, ' %')}</td>"
         f"<td>{_fmt(s.get('c4xx_pct'), 2, ' %')}</td></tr>" for s in report["steps"]) or \
         '<tr><td colspan="6">No automatic steps (the load was set by hand).</td></tr>'
@@ -152,7 +152,7 @@ def page(report: dict) -> str:
         f"<tr class=\"{'hit' if r['first_at'] is not None else ''}\"><td>{html.escape(r['label'])}"
         f"{' <span class=tag>generator</span>' if r['whose'] == 'generator' else ''}</td>"
         f"<td>{'never' if r['at_s'] is None else _fmt(r['at_s'], 0, ' s')}</td>"
-        f"<td>{'–' if r.get('at_level') is None else 'x' + format(r['at_level'], 'g')}</td>"
+        f"<td>{'–' if r.get('at_level') is None else format(r['at_level'], ',.0f') + ' users'}</td>"
         f"<td>{_fmt(r['peak'] * 100, 0, ' %') if r['ratio'] else _fmt(r['peak'], 2)}</td>"
         f"<td>{_fmt(r['threshold'] * 100, 0, ' %') if r['ratio'] else _fmt(r['threshold'], 2)}</td></tr>"
         for r in report["resources"]) or '<tr><td colspan="5">No server metrics were recorded.</td></tr>'
@@ -160,7 +160,7 @@ def page(report: dict) -> str:
     crit = ("" if c.get("max_error_pct") is None else
             f"<p class=muted>Break criterion: more than {c['max_error_pct']:g} % server errors"
             + (f" or a p95 above {c['max_p95_ms']:g} ms" if c.get("max_p95_ms") is not None else "")
-            + f" for 10 s. Staircase: from x{c['start']:g}, +{c['step']:g} every {c['hold_s']:g} s.</p>")
+            + f" for 10 s. Staircase: from {c['start']:,.0f} users, +{c['step']:,.0f} every {c['hold_s']:g} s.</p>")
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Breaking point · {html.escape(str(report.get('scenario')))}</title>
 <style>

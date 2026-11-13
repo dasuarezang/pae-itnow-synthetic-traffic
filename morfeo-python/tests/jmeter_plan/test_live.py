@@ -50,7 +50,7 @@ def test_the_live_plan_has_no_setup_and_one_group_driven_by_the_panel():
     assert not list(root.iter("SetupThreadGroup"))   # the lab seeds the accounts in the database
     groups = list(root.iter("ThreadGroup"))
     assert len(groups) == 1
-    assert prop(groups[0], "ThreadGroup.num_threads") == "30"
+    assert prop(groups[0], "ThreadGroup.num_threads") == "${__P(live_threads,30)}"   # the lab sets the threads
     assert prop(groups[0], "ThreadGroup.duration") == "6"
     model = embedded_model(root)
     assert model["vivo"]["pool"] == 1000 and model["pool_ancho"] == model["vivo"]["pool_ancho"]
@@ -69,6 +69,14 @@ def test_a_panel_that_lost_its_state_does_not_stop_the_load():
     assert "j.running == false && viejo != null" in live.GROOVY_LIVE_CONTROL
 
 
+def test_users_of_normal_traffic_follow_littles_law():
+    v = live_plan().model["vivo"]
+    assert v["usuarios_x1"] == pytest.approx(v["sesiones_s"] * v["sesion_s"], rel=1e-4)
+    for d in v["dedicadas"]:
+        if d["rps_usuario"] is not None:   # one request every think time of the logs
+            assert d["rps_usuario"] > 0
+
+
 def test_live_scripts_have_no_jmeter_variables():
     assert "$" + "{" not in mj.live_arrival_script()
     for script in (live.GROOVY_LIVE_CONTROL, live.GROOVY_LIVE_NEXT_STATE):
@@ -83,7 +91,8 @@ def test_cli_defaults_for_live(tmp_path, capsys):
     endpoints.write_text(json.dumps(bank_endpoints()), encoding="utf-8")
     assert jmeter_main([str(profile), str(endpoints), "--mode", "live", "-o", str(out)]) == 0
     root = ET.fromstring(out.read_bytes())
-    assert prop(next(root.iter("ThreadGroup")), "ThreadGroup.num_threads") == str(live.DEFAULT_LIVE_THREADS)
+    threads = prop(next(root.iter("ThreadGroup")), "ThreadGroup.num_threads")
+    assert threads == "${__P(live_threads," + str(live.DEFAULT_LIVE_THREADS) + ")}"
     v = embedded_model(root)["vivo"]
     assert v["clientes_de"] == "sesiones por hora" and v["pool"] == v["clientes"] * live.POOL_MULTIPLIER   # from the logs
     assert "morfeo-lab stress" in capsys.readouterr().out
@@ -112,15 +121,42 @@ def _index(plan: mj.Plan, state: str) -> int:
 def test_jmeter_only_the_forced_endpoint(tmp_path):
     plan = live_plan(max_threads=40)
     i = _index(plan, RETIRADA)
-    log, rows, _ = run_jmeter(tmp_path, plan.xml, "-Jstress_global=0", f"-Jstress_ep_{i}=20000")
+    log, rows, _ = run_jmeter(tmp_path, plan.xml, "-Jstress_global=0", f"-Jstress_ep_{i}=20")
     assert rows and {r["label"] for r in rows} == {RETIRADA}
-    # the generator says how many arrivals it started and how many it had to drop for lack of free threads
-    assert "MORFEO: en vivo:" in log and "descartadas por falta de hilos libres" in log
+    # the generator says how many users it had inside and how many sessions they started
+    assert "MORFEO: en vivo:" in log and "usuarios dentro" in log
 
 
 def test_jmeter_sessions_follow_the_chain_and_nothing_runs_at_zero(tmp_path):
     plan = live_plan(max_threads=40)
-    _, rows, _ = run_jmeter(tmp_path / "a", plan.xml, "-Jstress_global=500")
+    _, rows, _ = run_jmeter(tmp_path / "a", plan.xml, "-Jstress_global=20")
     assert len({r["label"] for r in rows}) >= 3
     _, rows, _ = run_jmeter(tmp_path / "b", plan.xml, "-Jstress_global=0")
     assert rows == []
+
+
+def test_jmeter_only_the_users_asked_for_are_inside(tmp_path):
+    # 40 threads ready, 3 users asked for: only 3 threads send anything, and the plan writes how many are inside
+    plan = live_plan(max_threads=40)
+    users_file = tmp_path / "live-users.txt"
+    _, rows, _ = run_jmeter(tmp_path / "run", plan.xml, "-Jstress_global=3", f"-Jlive_users_file={users_file}")
+    assert rows
+    names = {r.get("threadName") for r in rows if r.get("threadName")}
+    assert 1 <= len(names) <= 3, names
+    assert users_file.read_text(encoding="utf-8").strip() == "3"
+
+
+def test_a_user_whose_role_changes_ends_its_session_at_once():
+    # Focus on the panel: users that were in sessions become dedicated users of one endpoint (or leave). They must not
+    # finish a long session of the logs first: after each request they look again at what the panel asks for.
+    script = live.GROOVY_LIVE_NEXT_STATE
+    assert "props.get('morfeo.control')" in script and "vars.get('morfeo_u')" in script
+    assert "vars.put('morfeo_seguir', 'false')" in script.split("Si el panel ha cambiado")[1]
+    assert "vars.put('morfeo_u'" in mj.live_arrival_script()
+
+
+def test_the_think_time_is_cut_when_the_panel_changes_the_user():
+    script = mj.live_think_script()
+    assert "$" + "{" not in script
+    assert "rolCambiado(props, vars)" in script and "boolean rolCambiado" in script
+    assert "Thread.sleep(Math.min(falta, 500L))" in script and script.rstrip().endswith("}")

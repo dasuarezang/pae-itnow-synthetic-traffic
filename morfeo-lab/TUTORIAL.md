@@ -298,27 +298,38 @@ terminal de `morfeo-python` (el venv activado):
 morfeo jmeter build\profile.json build\endpoints.json --requests build\requests.csv --mode live -o ..\morfeo-lab\scenarios\estres-vivo.jmx
 ```
 
-Dice qué es x1: el tráfico normal de tus logs (sesiones por hora, req/s y clientes por hora). Luego, en la terminal
-del lab:
+Dice qué es x1: el tráfico normal de tus logs (sesiones por hora, req/s y clientes por hora) y a cuántos
+**usuarios a la vez** equivale. Luego, en la terminal del lab:
 
 ```powershell
-python -m morfeo_lab stress scenarios\estres-vivo.jmx --generators 1
+python -m morfeo_lab stress scenarios\estres-vivo.jmx --generators 2
 ```
 
-Abre el panel (`http://localhost:7073`, o el botón azul **Stress control** de Grafana). El slider de arriba
-multiplica todo el tráfico manteniendo el reparto de los logs; cada fila de la tabla añade carga solo a ese
-endpoint. Para forzar solo uno desde el principio: `--endpoint retirada`. Mira en Grafana (vista **Server**) qué
-se satura primero. Para acabar: **Stop the test** o Ctrl+C.
+Abre el panel (`http://localhost:7073`, o el botón azul **Stress control** de Grafana). Todo va en **usuarios a la
+vez**: cada usuario es un cliente con su cuenta que hace sesiones seguidas con las pausas de los logs.
 
-Para que suba sola hasta que pete:
+- **El slider de arriba** son los usuarios que siguen las sesiones de los logs (todos los endpoints, con el reparto
+  de los logs). Al lado dice a cuántas veces el tráfico normal equivale.
+- **Cada fila de la tabla** añade usuarios dedicados que solo llaman a ese endpoint. **Focus** deja solo ese
+  endpoint: el slider de arriba y los demás endpoints a 0. Para empezar ya con uno solo: `--endpoint retirada`.
+- **El tope de los sliders** son los usuarios que caben en los generadores (un hilo por usuario; el lab los calcula
+  con la memoria de cada generador al lanzar). En la casilla se puede escribir más, pero los que pasen del tope
+  esperan fuera y el panel avisa: lanza más `--generators` o sube su memoria (`resources`). `--max-users N` pone un
+  tope más bajo.
+- En Grafana, **Virtual users** son los usuarios que están dentro de verdad.
+- **No se para sola** aunque haya muchos errores (para eso, `--autostop`). Para acabar: **Stop the test** o Ctrl+C.
+
+Mira en Grafana (vista **Server**) qué se satura primero.
+
+Para que suba sola hasta que pete, en usuarios:
 
 ```powershell
 python -m morfeo_lab stress scenarios\estres-vivo.jmx --auto --start 100 --step 100 --hold 60 --generators 3
 ```
 
-Sube un escalón cada 60 s y para sola cuando el servidor falla (más del 5 % de errores o el p95 por encima de su
-objetivo durante 10 s) o cuando los generadores ya no dan para el siguiente escalón. Al acabar escribe
-`breaking-point.html` en la carpeta del escenario: en qué escalón se rompió y qué se saturó primero.
+Empieza con 100 usuarios, añade 100 cada 60 s y para sola cuando el servidor falla (más del 5 % de errores o el p95
+por encima de su objetivo durante 10 s) o cuando el siguiente escalón no cabe en los generadores. Al acabar escribe
+`breaking-point.html` en la carpeta del escenario: con cuántos usuarios se rompió y qué se saturó primero.
 
 ## 7. Ver los resultados y Grafana
 

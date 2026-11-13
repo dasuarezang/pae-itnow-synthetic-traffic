@@ -124,7 +124,7 @@ def baseline_for(lab: dict, ref: str, name: str) -> dict | None:
 def run(lab: dict, refs: list[str], *, target: str | None, generators: int | None, tag: str | None, reset: bool,
         fresh: bool, keep_job: bool, open_page: bool, baseline: str | None, jmeter_report: bool,
         properties: dict[str, str], autostop: bool = True, stress: dict | None = None) -> int:
-    """`stress`: a stress test regulated live (see `stress`): the plan's live section and the starting multipliers."""
+    """`stress`: a stress test regulated live (see `stress`): the plan's live section and the starting users."""
     kube, t = prepare(lab, target)
     seed = stresscontrol.seed_sql(t.postgres, stress["vivo"], t.name) if stress else None
     if stress and stress.get("auto") and stress["auto"].get("max_p95_ms") is None:
@@ -183,10 +183,13 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
             try:
                 if stress:
                     count, _ = choose_generators(s, lab["generators"], generators)
-                    threads = stress["vivo"].get("_threads")
+                    # every thread is one user: as many as fit in the memory of a generator, or --max-users
+                    per = stresscontrol.live_threads(lab, count, stress.get("max_users"))
+                    properties = {**properties, "live_threads": str(per)}
                     panel = dict(vivo=stress["vivo"], run_id=run_id, scenario=s.slug, mode=stress["mode"],
-                                 global_mult=stress["global"], endpoints=stress["endpoints"],
-                                 threads=count * threads if threads else None)
+                                 global_mult=stress["global"], endpoints=stress["endpoints"], threads=count * per)
+                    kv("Users", f"up to {count * per:,} at once ({per:,} per generator x {count}); "
+                                f"x1 = {stresscontrol.users_x1(stress['vivo']):.2f} users")
                     stresscontrol.configure(lab, kube, **panel, auto=stress.get("auto"))
 
                     def stop_at(auto, page=stop_page) -> bool:
@@ -293,20 +296,24 @@ def _end_stress(lab: dict, kube: Kube, folder: Path):
 
 def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, tag: str | None,
            endpoint: str | None, keep_job: bool, open_page: bool, jmeter_report: bool, properties: dict[str, str],
-           autostop: bool, auto: dict | None = None) -> int:
-    """`morfeo-lab stress`: a plan of `morfeo jmeter --mode live`, with the load set live on the control panel.
-    Without `endpoint`, it starts at x1 of the normal traffic of the logs (every endpoint, with the share of the logs);
-    with it, at x1 of that endpoint alone. From there the sliders of the panel set the load."""
+           autostop: bool, auto: dict | None = None, max_users: int | None = None) -> int:
+    """`morfeo-lab stress`: a plan of `morfeo jmeter --mode live`, with the users at once set live on the control
+    panel. Without `endpoint`, it starts with the users of the normal traffic of the logs (at least 1), who follow the
+    sessions of the logs; with it, with that many dedicated users of that endpoint alone. From there the sliders of the
+    panel set the users. Each thread of a generator is one user: `max_users` caps them (default: what fits in the
+    memory of the generators)."""
     files = expand_scenarios([plan])
     if len(files) != 1:
         raise LabError("morfeo-lab stress runs one plan at a time")
     vivo = stresscontrol.live_section(files[0])
-    fixed = sorted(set(properties) & {"pool_prefix", "rich_prefix", "control_url"})
+    fixed = sorted(set(properties) & {"pool_prefix", "rich_prefix", "control_url", "live_threads"})
     if fixed:
         raise LabError("--prop " + ", ".join(fixed) + ": the lab sets it for a stress test (the accounts it adds and "
                        "the panel the plan reads); leave it out")
     index = stresscontrol.endpoint_index(vivo, endpoint) if endpoint else None
-    start = float(auto["start"]) if auto else 1.0
+    if max_users is not None and max_users < 1:
+        raise LabError("--max-users must be 1 or more")
+    start = int(auto["start"]) if auto else max(1, round(stresscontrol.users_x1(vivo)))
     if index is not None:
         mode, global_mult, endpoints = "endpoint", 0.0, {index: start}
     else:
@@ -322,7 +329,7 @@ def stress(lab: dict, plan: str, *, target: str | None, generators: int | None, 
     return run(lab, [str(files[0])], target=target, generators=generators, tag=tag or "stress", reset=True, fresh=False,
                keep_job=keep_job, open_page=open_page, baseline=None, jmeter_report=jmeter_report, properties=props,
                autostop=autostop, stress={"vivo": vivo, "mode": mode, "global": global_mult, "endpoints": endpoints,
-                                          "auto": auto})
+                                          "auto": auto, "max_users": max_users})
 
 
 def new_run_dir(lab: dict, tag: str | None) -> tuple[str, Path]:

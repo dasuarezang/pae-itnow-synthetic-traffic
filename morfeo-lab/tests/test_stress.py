@@ -26,11 +26,13 @@ _spec.loader.exec_module(script)
 
 VIVO = {
     "version": 1, "horas": [9, 10, 11], "sesiones_h_x1": 36.0, "sesiones_s": 0.01, "rps_x1": 0.035,
-    "peticiones_sesion": 3.5, "sesion_s": 60.0, "clientes": 40, "pool": 40000, "pool_ancho": 5, "ricos": 1000,
-    "rico_ancho": 4,
+    "peticiones_sesion": 3.5, "sesion_s": 60.0, "usuarios_x1": 0.6, "clientes": 40, "pool": 40000, "pool_ancho": 5,
+    "ricos": 1000, "rico_ancho": 4,
     "dedicadas": [
-        {"estado": 0, "nombre": "GET /api/saldo/{id}", "rps_x1": 0.02, "sesiones_s": 0.0067, "pasos": 3, "sesion_s": 40.0},
-        {"estado": 1, "nombre": "POST /api/retirada", "rps_x1": 0.015, "sesiones_s": 0.005, "pasos": 3, "sesion_s": 50.0},
+        {"estado": 0, "nombre": "GET /api/saldo/{id}", "rps_x1": 0.02, "sesiones_s": 0.0067, "pasos": 3, "sesion_s": 40.0,
+         "rps_usuario": 0.05},
+        {"estado": 1, "nombre": "POST /api/retirada", "rps_x1": 0.015, "sesiones_s": 0.005, "pasos": 3, "sesion_s": 50.0,
+         "rps_usuario": 0.04},
     ],
 }
 
@@ -58,30 +60,40 @@ class Control(unittest.TestCase):
 
     def test_the_sliders_and_their_limits(self):
         c = configured()
-        st = c.set({"global": 5, "endpoints": {"1": 20}})
-        self.assertEqual((st["global"], st["endpoints"]["1"]), (5.0, 20.0))
+        st = c.set({"global": 5, "endpoints": {"1": 20.4}})
+        self.assertEqual((st["global"], st["endpoints"]["1"]), (5, 20))   # whole users
         for bad in ({"global": -1}, {"global": "nan"}, {"endpoints": {"7": 1}}):
             with self.assertRaises(ValueError):
                 c.set(bad)
-        self.assertEqual(c.set({"global": 1e12})["global"], script.MAX_MULTIPLIER)
+        self.assertEqual(c.set({"global": 1e12})["global"], script.MAX_USERS)
         self.assertEqual([ch["by"] for ch in c.changes], ["lab", "panel", "panel"])   # kept with the results
 
     def test_what_the_panel_shows_follows_the_logs(self):
         c = configured()
-        c.set({"global": 10, "endpoints": {"1": 100}})
+        c.set({"global": 6, "endpoints": {"1": 100}})
         st = c.status()
         rows = {r["name"]: r for r in st["endpoints"]}
-        # the share of the logs at x10, plus x100 of the normal traffic of the forced endpoint
+        # x1 is 0.6 users at once (0.01 sessions/s x 60 s): 6 users in sessions are x10 of the normal traffic, with the
+        # share of the logs, and the 100 dedicated users add 0.04 req/s each to their endpoint
+        self.assertAlmostEqual(st["times_normal"], 10)
         self.assertAlmostEqual(rows["GET /api/saldo/{id}"]["requested_rps"], 0.02 * 10)
-        self.assertAlmostEqual(rows["POST /api/retirada"]["requested_rps"], 0.015 * (10 + 100))
-        self.assertEqual(st["accounts"], {"active": 400, "pool": 40000, "reused": False})   # 40 clients/h x 10
-        # users = sessions/s x session length, for the sessions and for each kind of dedicated user (Little)
-        self.assertAlmostEqual(st["requested_users"], 0.01 * 10 * 60 + 0.005 * 100 * 50)
+        self.assertAlmostEqual(rows["POST /api/retirada"]["requested_rps"], 0.015 * 10 + 100 * 0.04)
+        self.assertEqual((st["requested_users"], st["max_users"]), (106, 1000))
         self.assertFalse(st["generator_limit"])
-        c.set({"global": 2000})
-        st = c.status()
-        self.assertTrue(st["accounts"]["reused"])          # 80000 active clients, 40000 accounts
-        self.assertTrue(st["generator_limit"])             # 1200 users requested, 1000 threads
+        c.set({"global": 950})
+        self.assertTrue(c.status()["generator_limit"])     # 1050 users asked for, 1000 threads (one user each)
+
+    def test_the_top_of_the_slider_is_the_users_the_generators_can_have(self):
+        st = configured(threads=2400).status()
+        self.assertEqual(st["max_users"], 2400)
+        self.assertEqual(st["x1"]["users"], 0.6)
+
+    def test_a_dedicated_user_without_a_pace_in_the_logs(self):
+        vivo = {**VIVO, "dedicadas": [{**VIVO["dedicadas"][0], "rps_usuario": None}, VIVO["dedicadas"][1]]}
+        c = configured(vivo=vivo)
+        c.set({"global": 0, "endpoints": {"0": 5}})
+        row = c.status()["endpoints"][0]
+        self.assertIsNone(row["requested_rps"])            # as fast as the server answers: the panel says so
 
     def test_a_restart_during_a_test_goes_on_where_it_was(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,7 +103,7 @@ class Control(unittest.TestCase):
             for i in range(60):
                 c.set({"global": i + 2})
             again = script.Control(None, state_file=f)   # a new container with the same emptyDir
-            self.assertEqual((again.state()["running"], again.state()["global"]), (True, 61.0))
+            self.assertEqual((again.state()["running"], again.state()["global"]), (True, 61))
             self.assertEqual(len(again.all_changes()), 61)   # every move, not only the last 50 of the page
             self.assertEqual(again.all_changes()[0]["by"], "lab")
 
@@ -99,8 +111,8 @@ class Control(unittest.TestCase):
         c = configured()
         c.set({"endpoints": {"1": 3}})
         m = c.metrics()
-        self.assertIn('morfeo_stress_multiplier{run="r1",scenario="stress",endpoint="(sessions)"} 1.0', m)
-        self.assertIn('endpoint="POST /api/retirada"} 3.0', m)
+        self.assertIn('morfeo_stress_multiplier{run="r1",scenario="stress",endpoint="(sessions)"} 1', m)
+        self.assertIn('endpoint="POST /api/retirada"} 3', m)
         c.idle()
         self.assertNotIn("morfeo_stress_multiplier{", c.metrics())
 
@@ -210,11 +222,26 @@ class Lab(unittest.TestCase):
                       "jmeter_report": False, "properties": {}, "autostop": False}
                 run_mod.stress(LAB, str(plan), endpoint=None, **kw)
                 st = run.call_args.kwargs["stress"]
-                self.assertEqual((st["mode"], st["global"], st["endpoints"]), ("manual", 1.0, {}))
+                # the users of the normal traffic (0.6), at least 1
+                self.assertEqual((st["mode"], st["global"], st["endpoints"], st["max_users"]), ("manual", 1, {}, None))
                 self.assertEqual(run.call_args.kwargs["properties"]["control_url"], stresscontrol.control_url(LAB))
                 run_mod.stress(LAB, str(plan), endpoint="retirada", **kw)
                 st = run.call_args.kwargs["stress"]
-                self.assertEqual((st["mode"], st["global"], st["endpoints"]), ("endpoint", 0.0, {1: 1.0}))
+                self.assertEqual((st["mode"], st["global"], st["endpoints"]), ("endpoint", 0.0, {1: 1}))
+                run_mod.stress(LAB, str(plan), endpoint=None, max_users=300, **kw)
+                self.assertEqual(run.call_args.kwargs["stress"]["max_users"], 300)
+                with self.assertRaises(LabError):
+                    run_mod.stress(LAB, str(plan), endpoint=None, max_users=0, **kw)
+
+    def test_the_threads_of_a_generator_come_from_its_memory(self):
+        lab = {**LAB, "generators": {**LAB["generators"], "memory": "2Gi"}}
+        per = stresscontrol.live_threads(lab, 1)
+        self.assertEqual(per, int((2 * 2**30 * stresscontrol.MEMORY_SHARE - stresscontrol.JVM_MEMORY)
+                                  // stresscontrol.USER_MEMORY))
+        more = stresscontrol.live_threads({**LAB, "generators": {**LAB["generators"], "memory": "5Gi"}}, 1)
+        self.assertGreater(more, per * 2)                      # more memory, more users
+        self.assertEqual(stresscontrol.live_threads(lab, 4, max_users=1000), 250)   # --max-users, shared out
+        self.assertEqual(stresscontrol.live_threads(lab, 3, max_users=10), 4)       # rounded up: at least 10 in all
 
 
 class Keeper(unittest.TestCase):
