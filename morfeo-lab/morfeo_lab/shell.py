@@ -135,14 +135,15 @@ def run_bytes(cmd: list[str], data: bytes | None = None, timeout: float | None =
     return res.stdout
 
 
-def run_to_files(cmd: list[str], *, stdin=None, stdout=None, timeout: float = 1800):
-    """A binary command whose input or output is a file handle: big payloads never sit in memory."""
+def run_to_files(cmd: list[str], *, stdin=None, stdout=None, timeout: float = 1800, ok_codes=(0,)):
+    """A binary command whose input or output is a file handle: big payloads never sit in memory. `ok_codes`: the
+    exit codes that are not a failure."""
     try:
         res = subprocess.run(cmd, stdin=stdin, stdout=stdout or subprocess.DEVNULL, stderr=subprocess.PIPE,
                              timeout=timeout)
     except subprocess.TimeoutExpired as e:
         raise LabError(f"Command timed out after {fmt_duration(timeout)}: {_show(cmd)}") from e
-    if res.returncode != 0:
+    if res.returncode not in ok_codes:
         raise LabError(f"Command failed (exit code {res.returncode}): {_show(cmd)}\n"
                        + res.stderr.decode("utf-8", "replace").strip()[-500:])
 

@@ -26,8 +26,8 @@ class Clock:
 def auto_panel(start_traffic=True, **auto):
     clock = Clock()
     c = script.Control(None, clock=clock)
-    c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 1.0, "endpoints": {},
-                 "threads": 1000, "auto": {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0, "max_p95_ms": 300, **auto}})
+    c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 10, "endpoints": {},
+                 "threads": 1000, "auto": {"start": 10, "step": 5, "hold_s": 60, "max_error_pct": 5.0, "max_p95_ms": 300, **auto}})
     if start_traffic:
         c.tick(healthy(c))   # the first requests arrive: the first step starts now
     return c, clock
@@ -42,15 +42,15 @@ class Autopilot(unittest.TestCase):
         c, clock = auto_panel()
         clock.t += 30
         self.assertIsNone(c.tick(healthy(c)))
-        self.assertEqual(c.state()["global"], 1.0)        # still holding the first step
+        self.assertEqual(c.state()["global"], 10)        # still holding the first step
         clock.t += 31
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 1.5)        # +0.5 of x1
+        self.assertEqual(c.state()["global"], 15)        # +0.5 of x1
         clock.t += 61
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 2.0)
-        self.assertEqual([s["level"] for s in c.auto["steps"]], [1.0, 1.5])
-        self.assertAlmostEqual(c.auto["steps"][1]["requested_rps"], VIVO["rps_x1"] * 1.5)
+        self.assertEqual(c.state()["global"], 20)
+        self.assertEqual([s["level"] for s in c.auto["steps"]], [10, 15])
+        self.assertAlmostEqual(c.auto["steps"][1]["requested_rps"], VIVO["rps_x1"] / VIVO["usuarios_x1"] * 15)
 
     def test_breaks_after_ten_seconds_of_server_errors_or_slow_answers(self):
         c, clock = auto_panel()
@@ -63,7 +63,7 @@ class Autopilot(unittest.TestCase):
         clock.t += 5
         self.assertEqual(c.tick(failing), "break")
         d = c.auto["detail"]
-        self.assertEqual((d["level"], d["last_healthy_level"], d["fail_pct"]), (1.5, 1.0, 12.0))
+        self.assertEqual((d["level"], d["last_healthy_level"], d["fail_pct"]), (15, 10, 12.0))
         slow, clock2 = auto_panel()
         slow_m = lambda run, scenario: {"rps": 1.0, "fail_pct": 0.0, "p95_ms": 900.0}
         slow.tick(slow_m)
@@ -79,17 +79,15 @@ class Autopilot(unittest.TestCase):
         self.assertIsNone(c.tick(lambda run, scenario: {"rps": 1.0, "fail_pct": 50.0, "p95_ms": 10.0}))
 
     def test_the_generators_as_the_limit_are_not_a_break(self):
-        # 1000 threads, 90 % usable; at xL a session lasts 60 s of thinking + 3.5 answers of 20 ms, so the sessions
-        # need 0.01 x L x 60.07 users at once: x1450 (871) fits, x1500 (901) does not
-        c, clock = auto_panel(start=1400, step=50)
+        # 1000 threads, one user each: 1000 users fit, 1050 do not
+        c, clock = auto_panel(start=950, step=50)
         clock.t += 61
         self.assertIsNone(c.tick(healthy(c)))
         clock.t += 61
         self.assertEqual(c.tick(healthy(c)), "generator_limit")
         d = c.auto["detail"]
-        self.assertEqual((c.auto["level"], d["next_level"], d["threads"]), (1450.0, 1500.0, 1000))
-        self.assertAlmostEqual(d["users_needed"], 0.01 * 1500 * 60.07)
-        self.assertEqual(c.state()["global"], 1450.0)    # it never asks for more than the generators can send
+        self.assertEqual((c.auto["level"], d["next_level"], d["threads"], d["users_needed"]), (1000, 1050, 1000, 1050))
+        self.assertEqual(c.state()["global"], 1000)      # it never asks for more than the generators can have
         slow = auto_panel()[0]
         clock2 = slow.clock
         clock2.t += 61
@@ -98,26 +96,26 @@ class Autopilot(unittest.TestCase):
 
     def test_one_endpoint_alone(self):
         c, clock = auto_panel(target=1, start=10, step=10)
-        self.assertEqual((c.state()["global"], c.state()["endpoints"]), (1.0, {"1": 10.0}))
+        self.assertEqual((c.state()["global"], c.state()["endpoints"]), (10, {"1": 10}))
         clock.t += 61
         c.tick(healthy(c))
-        self.assertEqual(c.state()["endpoints"]["1"], 20.0)
+        self.assertEqual(c.state()["endpoints"]["1"], 20)
 
     def test_pause_back_and_new_step_and_hold(self):
         c, clock = auto_panel()
         clock.t += 61
-        c.tick(healthy(c))                                  # x1.5
+        c.tick(healthy(c))                                  # 15 users
         c.auto_action({"action": "pause"})
         clock.t += 300
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 1.5)        # paused: no new step
+        self.assertEqual(c.state()["global"], 15)        # paused: no new step
         c.auto_action({"action": "back"})
-        self.assertEqual(c.state()["global"], 1.0)
+        self.assertEqual(c.state()["global"], 10)
         c.auto_action({"action": "resume"})
-        c.auto_action({"action": "set", "step": 2, "hold_s": 30})
+        c.auto_action({"action": "set", "step": 20, "hold_s": 30})
         clock.t += 31
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 3.0)
+        self.assertEqual(c.state()["global"], 30)
         for bad in ({"action": "set", "hold_s": 1}, {"action": "set", "step": 0}, {"action": "jump"}):
             with self.assertRaises(ValueError):
                 c.auto_action(bad)
@@ -128,7 +126,7 @@ class Autopilot(unittest.TestCase):
         self.assertEqual((c.auto["active"], c.auto["outcome"]), (False, "manual"))
         clock.t += 120
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 40.0)        # the staircase does not touch it any more
+        self.assertEqual(c.state()["global"], 40)        # the staircase does not touch it any more
         with self.assertRaises(ValueError):
             c.auto_action({"action": "pause"})
 
@@ -137,10 +135,10 @@ class Autopilot(unittest.TestCase):
         clock.t += 61
         c.tick(healthy(c))
         m = c.metrics()
-        self.assertIn('morfeo_stress_step_seconds{run="r1",scenario="s",level="x1"} 1000.000', m)
-        self.assertIn('level="x1.5"} 1061.000', m)
+        self.assertIn('morfeo_stress_step_seconds{run="r1",scenario="s",level="10 users"} 1000.000', m)
+        self.assertIn('level="15 users"} 1061.000', m)
         c.set({"global": 2})
-        self.assertIn('morfeo_stress_end_seconds{run="r1",scenario="s",outcome="manual",level="x1.5"}', c.metrics())
+        self.assertIn('morfeo_stress_end_seconds{run="r1",scenario="s",outcome="manual",level="15 users"}', c.metrics())
         names = {a["name"] for a in json.loads(dashboard.render_all(LAB)["injected-load.json"])["annotations"]["list"]}
         self.assertTrue({"Stress step", "Stress end"} <= names)
 
@@ -150,8 +148,8 @@ class Autopilot(unittest.TestCase):
         c.tick(healthy(c))
         state = json.loads(json.dumps(c.status()["auto"]))
         again = script.Control(None, clock=clock)
-        again.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "global": 1.5, "auto_state": state})
-        self.assertEqual((again.auto["level"], len(again.auto["steps"])), (1.5, 1))
+        again.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "global": 15, "auto_state": state})
+        self.assertEqual((again.auto["level"], len(again.auto["steps"])), (15, 1))
         # restored while the server fails: the count of the failure starts again and it still breaks
         failing = lambda run, scenario: {"rps": 1.0, "fail_pct": 30.0, "p95_ms": 50.0}
         self.assertIsNone(again.tick(failing))
@@ -163,17 +161,17 @@ class Autopilot(unittest.TestCase):
         for m in ({}, {"rps": 0.0, "fail_pct": None, "p95_ms": None, "users": 0}):
             clock.t += 120
             self.assertIsNone(c.tick(lambda run, scenario, m=m: m))
-        self.assertEqual((c.auto["level"], c.auto["steps"], c.auto["step_started"]), (1.0, [], None))
+        self.assertEqual((c.auto["level"], c.auto["steps"], c.auto["step_started"]), (10, [], None))
         self.assertIsNone(c.status()["auto"]["next_in_s"])
         clock.t += 5
         c.tick(healthy(c))                                  # the first requests: the hold starts here
         self.assertEqual(c.auto["step_started"], clock.t)
         clock.t += 59
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 1.0)
+        self.assertEqual(c.state()["global"], 10)
         clock.t += 2
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 1.5)
+        self.assertEqual(c.state()["global"], 15)
 
     def test_without_figures_the_hold_waits(self):
         c, clock = auto_panel()
@@ -183,10 +181,10 @@ class Autopilot(unittest.TestCase):
         self.assertIsNone(c.tick(lambda run, scenario: {}))   # Prometheus does not answer: these 100 s do not count
         clock.t += 20
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 1.0)
+        self.assertEqual(c.state()["global"], 10)
         clock.t += 11
         c.tick(healthy(c))
-        self.assertEqual(c.state()["global"], 1.5)
+        self.assertEqual(c.state()["global"], 15)
 
     def test_a_server_that_does_not_answer_breaks(self):
         c, clock = auto_panel()
@@ -203,15 +201,15 @@ class Autopilot(unittest.TestCase):
     def test_the_last_healthy_step_meets_the_p95_too(self):
         c, clock = auto_panel()
         clock.t += 61
-        c.tick(healthy(c))                                  # x1 healthy
+        c.tick(healthy(c))                                  # 10 users healthy
         slowish = lambda run, scenario: {"rps": 1.0, "fail_pct": 0.0, "p95_ms": 450.0}
         clock.t += 52
         c.tick(healthy(c))
         clock.t += 8
-        c.tick(slowish)                                     # x1.5 ends slow, 0 s into the breach
+        c.tick(slowish)                                     # 15 users end slow, 0 s into the breach
         clock.t += 10
         self.assertEqual(c.tick(slowish), "break")
-        self.assertEqual(c.auto["detail"]["last_healthy_level"], 1.0)
+        self.assertEqual(c.auto["detail"]["last_healthy_level"], 10)
 
     def test_the_end_of_the_test_wins_over_a_look_under_way(self):
         c, clock = auto_panel()
@@ -221,11 +219,11 @@ class Autopilot(unittest.TestCase):
             c.idle()
             return {"rps": 1.0, "fail_pct": 0.0, "p95_ms": 20.0}
         c.tick(measure_while_the_lab_ends)
-        self.assertEqual((c.state()["global"], c.auto["level"], c.auto["active"]), (0.0, 1.0, False))
+        self.assertEqual((c.state()["global"], c.auto["level"], c.auto["active"]), (0, 10, False))
 
     def test_wrong_staircases_are_refused(self):
         with self.assertRaises(ValueError):
-            auto_panel(start=2000)             # 1200 users at once for 1000 threads
+            auto_panel(start=2000)             # 2000 users at once for 1000 threads
         for bad in ({"max_error_pct": -1}, {"max_error_pct": 100}, {"max_p95_ms": 0}):
             with self.assertRaises(ValueError):
                 auto_panel(**bad)
@@ -236,7 +234,7 @@ class Autopilot(unittest.TestCase):
         for _ in range(10):
             clock.t += 10
             self.assertIsNone(c.tick(stopping))             # stopped by hand with slow requests still in flight
-        self.assertEqual((c.auto["outcome"], c.auto["level"], c.auto["steps"]), (None, 1.0, []))
+        self.assertEqual((c.auto["outcome"], c.auto["level"], c.auto["steps"]), (None, 10, []))
 
     def test_a_hung_server_does_not_get_more_steps(self):
         c, clock = auto_panel()
@@ -244,7 +242,7 @@ class Autopilot(unittest.TestCase):
         for _ in range(10):
             clock.t += 10
             c.tick(silent)                                   # no answers and no users counted: the hold does not run
-        self.assertEqual((c.state()["global"], c.auto["steps"]), (1.0, []))
+        self.assertEqual((c.state()["global"], c.auto["steps"]), (10, []))
 
     def test_no_new_step_while_failing(self):
         c, clock = auto_panel()
@@ -252,35 +250,15 @@ class Autopilot(unittest.TestCase):
         c.tick(healthy(c))
         clock.t += 6
         self.assertIsNone(c.tick(lambda run, scenario: {"rps": 1.0, "fail_pct": 50.0, "p95_ms": 10.0}))
-        self.assertEqual(c.state()["global"], 1.0)        # the hold is over, but it may be breaking: wait
-
-    def test_a_slower_server_is_its_breaking_point_not_the_generators(self):
-        # 90 % of 1000 threads: x1400 needs 0.01 x 1400 x (60 + 3.5 x 0.002) = 840 users at ease, but 987 with 3 s
-        # per answer
-        c, clock = auto_panel(start=1300, step=50, max_p95_ms=None)
-        clock.t += 61
-        c.tick(lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 4.0, "mean_ms": 2.0})
-        slow = lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 6000.0, "mean_ms": 3000.0}
-        clock.t += 61
-        self.assertEqual(c.tick(slow), "break")
-        d = c.auto["detail"]
-        self.assertEqual((d["cause"], c.auto["level"], d["next_level"]), ("slow", 1350.0, 1400.0))
-        self.assertIn("slowing down: 3000 ms per answer against 2 ms", stresscontrol.outcome_reason(c.auto))
-        # the same with the answer time of the start: the generators are the limit
-        g, clock2 = auto_panel(start=1300, step=50, max_p95_ms=None)
-        fast = lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 4.0, "mean_ms": 2.0}
-        for _ in range(4):
-            clock2.t += 61
-            g.tick(fast)
-        self.assertEqual((g.auto["outcome"], g.auto["level"]), ("generator_limit", 1450.0))   # x1500: 900.1
+        self.assertEqual(c.state()["global"], 10)        # the hold is over, but it may be breaking: wait
 
     def test_a_restarted_panel_does_not_jump_a_step(self):
         with tempfile.TemporaryDirectory() as tmp:
             clock = Clock()
             state = str(Path(tmp) / "control.json")
             c = script.Control(None, clock=clock, state_file=state)
-            c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 1.0, "endpoints": {},
-                         "threads": 1000, "auto": {"start": 1.0, "step": 0.5, "hold_s": 60}})
+            c.configure({"vivo": VIVO, "run": "r1", "scenario": "s", "mode": "auto", "global": 10, "endpoints": {},
+                         "threads": 1000, "auto": {"start": 10, "step": 5, "hold_s": 60}})
             c.tick(healthy(c))
             clock.t += 10
             c.tick(healthy(c))
@@ -288,7 +266,7 @@ class Autopilot(unittest.TestCase):
             again = script.Control(None, clock=clock, state_file=state)
             again.tick(healthy(again))
             # the hold goes on from what was saved; the 10 minutes away do not count
-            self.assertEqual((again.state()["global"], again.auto["held_s"]), (1.0, 0.0))
+            self.assertEqual((again.state()["global"], again.auto["held_s"]), (10, 0.0))
 
     def test_a_refused_staircase_changes_nothing(self):
         c, _ = auto_panel()
@@ -298,16 +276,8 @@ class Autopilot(unittest.TestCase):
                          "auto": {"start": 5000, "step": 1, "hold_s": 60}})
         self.assertEqual((c.state(), c.config["run"]), (before, "r1"))
 
-    def test_the_panel_warns_with_the_answer_time_too(self):
-        c, clock = auto_panel(start=1400, step=50, max_p95_ms=None)   # 840 users at once with fast answers
-        self.assertFalse(c.status()["generator_limit"])
-        c.tick(lambda run, scenario: {"rps": 50.0, "fail_pct": 0.0, "p95_ms": 6000.0, "mean_ms": 3000.0})
-        st = c.status()
-        self.assertAlmostEqual(st["requested_users"], 0.01 * 1400 * (60 + 3.5 * 3.0))   # 987 > 900
-        self.assertTrue(st["generator_limit"])
-
     def test_big_levels_in_grafana(self):
-        self.assertEqual((script._level(1_000_000), script._level(2.5)), ("x1000000", "x2.5"))   # not x1e+06
+        self.assertEqual((script._level(1_000_000), script._level(25)), ("1000000 users", "25 users"))   # not 1e+06
 
 
 class LabSide(unittest.TestCase):
@@ -367,10 +337,10 @@ class LabSide(unittest.TestCase):
             self.assertTrue((Path(tmp) / "stress.json").exists())
 
     def test_the_reason_of_a_break(self):
-        reason = stresscontrol.outcome_reason({"outcome": "break", "level": 7.5, "detail": {
-            "fail_pct": 9.5, "p95_ms": 812.0, "last_healthy_level": 7.0}})
-        self.assertEqual(reason, "Breaking point at x7.5 of the normal traffic: 9.50 % server errors, p95 812 ms; "
-                                 "last healthy step x7")
+        reason = stresscontrol.outcome_reason({"outcome": "break", "level": 7500, "detail": {
+            "fail_pct": 9.5, "p95_ms": 812.0, "last_healthy_level": 7000}})
+        self.assertEqual(reason, "Breaking point with 7,500 users at once: 9.50 % server errors, p95 812 ms; "
+                                 "last healthy step 7,000 users")
 
     def test_stress_auto_starts_where_the_staircase_starts(self):
         from morfeo_lab import run as run_mod
@@ -399,18 +369,18 @@ class LabSide(unittest.TestCase):
             with self.assertRaises(LabError):
                 cli._auto_args(cli.build_parser().parse_args(["stress", "p.jmx", "--auto", *bad]))
         args = cli.build_parser().parse_args(["stress", "p.jmx", "--auto"])
-        self.assertEqual(cli._auto_args(args), {"start": 1.0, "step": 0.5, "hold_s": 60, "max_error_pct": 5.0})
+        self.assertEqual(cli._auto_args(args), {"start": 100, "step": 100, "hold_s": 60, "max_error_pct": 5.0})
 
 
 class Report(unittest.TestCase):
     def test_what_saturated_first_and_at_which_step(self):
-        steps = [{"level": 1.0, "start": 1000, "end": 1060, "requested_rps": 5, "rps": 5, "p95_ms": 20, "fail_pct": 0},
-                 {"level": 1.5, "start": 1060, "end": 1120, "requested_rps": 7.5, "rps": 7.4, "p95_ms": 40,
+        steps = [{"level": 10, "start": 1000, "end": 1060, "requested_rps": 5, "rps": 5, "p95_ms": 20, "fail_pct": 0},
+                 {"level": 15, "start": 1060, "end": 1120, "requested_rps": 7.5, "rps": 7.4, "p95_ms": 40,
                   "fail_pct": 0}]
         stress = {"run": "r1", "scenario": "s", "mode": "auto", "x1": {"rps": 0.05}, "changes": [{"t": 1000}],
-                  "auto": {"outcome": "break", "level": 2.0, "step_started": 1120, "steps": steps, "start": 1, "step": 0.5,
+                  "auto": {"outcome": "break", "level": 20, "step_started": 1120, "steps": steps, "start": 10, "step": 5,
                            "hold_s": 60, "max_error_pct": 5, "max_p95_ms": 300,
-                           "detail": {"level": 2.0, "requested_rps": 10, "fail_pct": 8, "last_healthy_level": 1.5}}}
+                           "detail": {"level": 20, "requested_rps": 10, "fail_pct": 8, "last_healthy_level": 15}}}
         ts = [1000 + 5 * i for i in range(30)]
         metrics = {
             # Tomcat full from t=1070 (during x1.5); the database pool queues from t=1125 (x2); CPU never full
@@ -425,17 +395,61 @@ class Report(unittest.TestCase):
             report = breaking.analyse(folder)
             self.assertEqual([r["key"] for r in report["resources"]], ["web_threads", "db_pool_wait", "app_cpu"])
             first = report["first_saturated"]
-            self.assertEqual((first["key"], first["at_s"], first["at_level"]), ("web_threads", 70.0, 1.5))
-            self.assertEqual(report["resources"][1]["at_level"], 2.0)   # the step still running when it broke
+            self.assertEqual((first["key"], first["at_s"], first["at_level"]), ("web_threads", 70.0, 15))
+            self.assertEqual(report["resources"][1]["at_level"], 20)   # the step still running when it broke
             self.assertIsNone(report["resources"][2]["first_at"])        # CPU never reached 90 %
             v = breaking.verdict(report)
-            self.assertIn("The server broke at x2", v)
-            self.assertIn("last healthy step x1.5", v)
-            self.assertIn("web threads (tomcat) at x1.5", v)
+            self.assertIn("The server broke with 20 users at once", v)
+            self.assertIn("last healthy step 15 users", v)
+            self.assertIn("web threads (tomcat) with 15 users", v)
             page = (folder / "breaking-point.html").read_text(encoding="utf-8")
             self.assertIn("What saturated first", page)
             self.assertTrue((folder / "breaking-point.json").exists())
 
+
+    def test_which_endpoints_give_way_first(self):
+        # two steps of 60 s and a break: /a stays fast; /b is fine at the first step, over 300 ms at the second, and
+        # with server errors at the break
+        rows = ["timeStamp,elapsed,label,responseCode,success,threadName,allThreads"]
+        def add(t0, t1, label, ms, code="200"):
+            for i in range(100):
+                ts = (t0 + (t1 - t0) * i / 100) * 1000
+                ok = "true" if code.startswith("2") else "false"
+                rows.append(f"{ts:.0f},{ms},{label},{code},{ok},estrés en vivo 1-{i},10")
+        add(1000, 1060, "GET /a", 20); add(1000, 1060, "POST /b", 50)
+        add(1060, 1120, "GET /a", 30); add(1060, 1120, "POST /b", 400)
+        add(1120, 1135, "GET /a", 40); add(1120, 1135, "POST /b", 900, code="503")
+        steps = [{"level": 10, "start": 1000, "end": 1060}, {"level": 15, "start": 1060, "end": 1120}]
+        stress = {"run": "r1", "scenario": "s", "changes": [{"t": 1000}],
+                  "auto": {"outcome": "break", "level": 20, "step_started": 1120, "steps": steps, "max_p95_ms": 300,
+                           "detail": {"at": 1135, "level": 20, "fail_pct": 50}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "raw" / "generator-0").mkdir(parents=True)
+            (folder / "raw" / "generator-0" / "kpi.jtl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+            (folder / "stress.json").write_text(json.dumps(stress), encoding="utf-8")
+            report = breaking.analyse(folder)
+            ep = report["endpoints"]
+            self.assertEqual(ep["windows"], ["10 users", "15 users", "break (20 users, last 15 s)"])
+            self.assertEqual(ep["order"], ["POST /b", "GET /a"])             # slowest at the end first
+            self.assertEqual((ep["first_over"]["endpoint"], ep["first_over"]["window"]), ("POST /b", "15 users"))
+            self.assertEqual(ep["table"]["POST /b"][2]["server_errors_pct"], 100.0)
+            self.assertEqual(ep["table"]["GET /a"][1]["over_pct"], 0.0)
+            v = breaking.verdict(report)
+            self.assertIn("First endpoint above 300 ms: POST /b", v)
+            page = (folder / "breaking-point.html").read_text(encoding="utf-8")
+            self.assertIn("Endpoints: which give way first", page)
+            self.assertIn("POST /b", page)
+            # without the requests of JMeter the report still stands
+            import shutil
+            shutil.rmtree(folder / "raw")
+            self.assertIsNone(breaking.analyse(folder)["endpoints"])
+            # a table that fails says so instead of passing for "no requests"
+            from unittest import mock
+            with mock.patch.object(breaking, "endpoint_steps", side_effect=KeyError("label")), \
+                    mock.patch.object(breaking, "warn") as warned:
+                self.assertIsNone(breaking.analyse(folder)["endpoints"])
+            self.assertIn("could not be made", warned.call_args[0][0])
 
     def test_after_a_person_takes_over_no_step_is_blamed(self):
         manual = {"outcome": "manual", "level": 3.0, "step_started": 1200, "detail": {"at": 1250, "level": 3.0}}

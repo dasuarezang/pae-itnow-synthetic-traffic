@@ -23,19 +23,23 @@ standard library: the generator image has Python and nothing else is needed.
 The state is saved to a file (STATE_FILE, an emptyDir) after every change and read back on start: if the container
 restarts during a test, the load and the history go on where they were.
 
+The load is in USERS AT ONCE: `global` is the users that follow the sessions of the logs (the Markov chain, so
+the share of every endpoint is the one of the logs) and each endpoint has its dedicated users, who only call it. Every
+thread of the generators is one user, inside or waiting outside, so the most users at once is the threads of the
+generators (`threads`): the slider goes up to there, and a number above it is accepted with a warning. "x1" (the
+normal traffic of the logs) is `usuarios_x1` users (Little's law: sessions per second x how long a session lasts); the
+panel shows what a number of users is in times the normal traffic.
+
 The automatic staircase (`morfeo-lab stress --auto`) runs here too, so it goes on without the terminal: it starts at
-`start`, adds `step` (in x1 units) every `hold_s` seconds to the global multiplier or to one endpoint, and every 2 s
-looks at the last 15 s in Prometheus. The first step starts with the first requests that arrive, and a step only
-counts the seconds with figures: without them (the generators still starting, Prometheus down) the staircase waits,
-it never climbs blind. The server breaks when more than `max_error_pct` % of the requests are server errors, the p95
-is above `max_p95_ms`, or no answer comes back while the generators are sending, for 10 s in a row. Before each new
-step the autopilot works out the users that step needs at the same time (Little's law: sessions per second x how long
-a session lasts, the think time of the logs plus the measured answer time of its requests): if they do not fit in 90 %
-of the threads of the generators, the generators would be the limit, not the server, and the staircase stops before
-it; unless it is the answer time that grew (the same step would fit with the answer time of the first step): then the
-server is slowing down, and that is its breaking point. Either way the lab stops the test. Once a stop is asked for
-(by a person, the time limit or the staircase itself: the generators publish it), the staircase stands still: a test
-that winds down is not a server that broke. Moving a slider hands the load over to the person.
+`start` users, adds `step` users every `hold_s` seconds to the session users or to one endpoint, and every 2 s looks at
+the last 15 s in Prometheus. The first step starts with the first requests that arrive, and a step only counts the
+seconds with figures: without them (the generators still starting, Prometheus down) the staircase waits, it never
+climbs blind. The server breaks when more than `max_error_pct` % of the requests are server errors, the p95 is above
+`max_p95_ms`, or no answer comes back while the generators are sending, for 10 s in a row. A next step with more users
+than the generators have threads stops the staircase before it: from there the generators, not the server, would set
+the limit. Either way the lab stops the test. Once a stop is asked for (by a person, the time limit or the staircase
+itself: the generators publish it), the staircase stands still: a test that winds down is not a server that broke.
+Moving a slider hands the load over to the person.
 """
 from __future__ import annotations
 
@@ -49,12 +53,10 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MAX_MULTIPLIER = 1_000_000
+MAX_USERS = 10_000_000
 BREAK_FOR_S = 10          # the server must fail for this long in a row
 WINDOW = "15s"            # what the autopilot looks at
 FAILURES = 'result=~"server_5xx|network|assertion"'
-THREADS_SHARE = 0.9       # the users a step needs must fit in this share of the threads of the generators
-SLOWER = 0.10             # the answer time adds more than this share of users: the server, not the generators
 
 
 class Control:
@@ -77,8 +79,8 @@ class Control:
             with open(self.state_file, encoding="utf-8") as fh:
                 saved = json.load(fh)
             self.config, self.running = saved.get("config"), bool(saved.get("running"))
-            self.global_mult = float(saved.get("global", 0.0))
-            self.endpoints = {int(k): float(v) for k, v in (saved.get("endpoints") or {}).items()}
+            self.global_mult = _users(saved.get("global", 0))
+            self.endpoints = {int(k): _users(v) for k, v in (saved.get("endpoints") or {}).items()}
             self.version, self.changes = int(saved.get("version", 0)), list(saved.get("changes") or [])
             self.auto = _restored(saved["auto"]) if saved.get("auto") else None
         except (OSError, ValueError, TypeError):
@@ -106,8 +108,8 @@ class Control:
             old = (self.config, self.global_mult, self.endpoints)
             self.config = cfg
             try:
-                self.global_mult = _mult(cfg.get("global", 1.0))
-                self.endpoints = {int(k): _mult(v) for k, v in (cfg.get("endpoints") or {}).items()}
+                self.global_mult = _users(cfg.get("global", 0))
+                self.endpoints = {int(k): _users(v) for k, v in (cfg.get("endpoints") or {}).items()}
                 auto = None
                 if cfg.get("auto_state"):                   # the lab restoring a panel that lost its state
                     auto = _restored(cfg["auto_state"])
@@ -128,23 +130,22 @@ class Control:
         target = a.get("target", "global")
         if target != "global" and not (isinstance(target, int) and 0 <= target < n):
             raise ValueError(f"the staircase target must be 'global' or an endpoint from 0 to {n - 1}")
-        start, step, hold = _mult(a.get("start", 1.0)), _mult(a.get("step", 0.5)), float(a.get("hold_s", 60))
+        start, step, hold = _users(a.get("start", 100)), _users(a.get("step", 100)), float(a.get("hold_s", 60))
         if step <= 0 or not 5 <= hold <= 3600:
-            raise ValueError("the step must be more than 0 and the hold between 5 and 3600 s")
+            raise ValueError("the step must be 1 user or more and the hold between 5 and 3600 s")
         max_error = float(a.get("max_error_pct", 5.0))
         p95 = a.get("max_p95_ms")
         if not 0 <= max_error < 100 or (p95 is not None and not float(p95) > 0):
             raise ValueError("the error limit must be from 0 to less than 100 % and the p95 limit more than 0 ms")
         threads = (self.config or {}).get("threads")
-        needed = self._users_at(start, target, 0.0, {})
-        if threads and needed > THREADS_SHARE * threads:
-            raise ValueError(f"the first step, x{start:g}, already needs {needed:,.0f} users at once and the generators "
-                             f"have {threads:,} threads: start lower or use more generators")
+        if threads and start > threads:
+            raise ValueError(f"the first step, {start:,} users, is more than the {threads:,} users the generators can "
+                             "have at once: start lower, or use more --generators")
         # step_started stays empty until the first requests arrive; held_s counts the seconds with figures
         return {"target": target, "start": start, "step": step, "hold_s": hold, "max_error_pct": max_error,
                 "max_p95_ms": None if p95 is None else float(p95), "active": True, "paused": False, "level": start,
                 "step_started": None, "held_s": 0.0, "tick_at": None, "steps": [], "outcome": None, "detail": None,
-                "breach_since": None, "last": None, "base_latency_s": None, "stopping": False}
+                "breach_since": None, "last": None, "stopping": False}
 
     def _apply(self, level: float):
         if self.auto["target"] == "global":
@@ -168,12 +169,12 @@ class Control:
                 raise ValueError("no stress test is running")
             n = len(self.config["vivo"]["dedicadas"])
             if "global" in body:
-                self.global_mult = _mult(body["global"])
+                self.global_mult = _users(body["global"])
             for k, v in (body.get("endpoints") or {}).items():
                 i = int(k)
                 if not 0 <= i < n:
                     raise ValueError(f"there is no endpoint {i}")
-                self.endpoints[i] = _mult(v)
+                self.endpoints[i] = _users(v)
             if self.auto and self.auto["active"]:   # a person takes over: the staircase stops where it was
                 self.auto["active"] = False
                 self.auto["outcome"] = "manual"
@@ -200,9 +201,9 @@ class Control:
                 self._apply(a["level"])
             elif action == "set":
                 if "step" in body:
-                    step = _mult(body["step"])
+                    step = _users(body["step"])
                     if step <= 0:
-                        raise ValueError("the step must be more than 0")
+                        raise ValueError("the step must be 1 user or more")
                     a["step"] = step
                 if "hold_s" in body:
                     hold = float(body["hold_s"])
@@ -256,21 +257,12 @@ class Control:
             if a["held_s"] < a["hold_s"]:
                 return None
             self._close_step(m, requested, now)
-            if a.get("base_latency_s") is None:
-                a["base_latency_s"] = _latency_s(m)   # the answer time of the first step: the server at ease
             threads = cfg.get("threads")
-            following = round(a["level"] + a["step"], 6)
-            needed = self._users_at(following, a["target"], _latency_s(m))
-            if threads and needed > THREADS_SHARE * threads:
-                at_ease = self._users_at(following, a["target"], a["base_latency_s"])
-                if at_ease <= THREADS_SHARE * threads and needed - at_ease > SLOWER * at_ease:
-                    # it would fit if the server answered as fast as at the start: the server is slowing down
-                    self._finish("break", {**m, "cause": "slow", "next_level": following, "users_needed": needed,
-                                           "base_latency_ms": a["base_latency_s"] * 1000, "threads": threads},
-                                 requested, now)
-                    return "break"
-                # the next step needs more users at once than the generators have threads: from there on the
-                # generators, not the server, would set the limit (the requests would just not be sent)
+            following = a["level"] + a["step"]
+            needed = self._users_at(following, a["target"])
+            if threads and needed > threads:
+                # the next step has more users than the generators have threads (one user each): from there on the
+                # generators, not the server, would set the limit
                 self._finish("generator_limit", {**m, "next_level": following, "users_needed": needed,
                                                  "threads": threads}, requested, now)
                 return "generator_limit"
@@ -313,23 +305,18 @@ class Control:
                        "last_healthy_level": healthy[-1]["level"] if healthy else None}
         self._changed(f"auto:{outcome}")
 
-    def _users_at(self, level: float, target, latency_s: float = 0.0, endpoints: dict | None = None) -> float:
-        """Users at the same time that a level of the staircase needs (Little's law with the sessions of the logs): a
-        session lasts its think time plus the answer time of each of its requests."""
-        vivo = self.config["vivo"]
-        g, ep = self.global_mult, dict(self.endpoints if endpoints is None else endpoints)
+    def _users_at(self, level: int, target) -> int:
+        """All the users at once with a level of the staircase on its target (the others as they are)."""
+        g, ep = self.global_mult, dict(self.endpoints)
         if target == "global":
             g = level
         else:
             ep[int(target)] = level
-        sessions = vivo.get("sesion_s", 0.0) + vivo.get("peticiones_sesion", 1.0) * latency_s
-        return (vivo["sesiones_s"] * g * sessions
-                + sum(d["sesiones_s"] * ep.get(d["estado"], 0.0) * (d.get("sesion_s", 0.0) + d.get("pasos", 1) * latency_s)
-                      for d in vivo["dedicadas"]))
+        return g + sum(ep.values())
 
     def _requested_rps(self) -> float:
-        vivo = self.config["vivo"]
-        return sum(d["rps_x1"] * (self.global_mult + self.endpoints.get(d["estado"], 0.0)) for d in vivo["dedicadas"])
+        return sum(r["requested_rps"] or 0.0 for r in _endpoint_rows(self.config["vivo"], self.global_mult,
+                                                                     self.endpoints))
 
     def _measure(self, run: str | None, scenario: str | None) -> dict:
         """All the endpoints together, over the last 15 s: req/s, server errors, 4xx and p95."""
@@ -399,26 +386,19 @@ class Control:
         g = st["global"]
         ep = {int(k): v for k, v in st["endpoints"].items()}
         live = self._live(cfg.get("run"), cfg.get("scenario")) if st["running"] else {}
-        # the users at once, as the autopilot counts them: think time plus the answer time measured now
-        mean_s = live.get("total", {}).get("mean_s")
-        latency = mean_s if mean_s is not None else _latency_s((auto or {}).get("last") or {})
-        rows = []
-        users = vivo["sesiones_s"] * g * (vivo.get("sesion_s", 0.0) + vivo.get("peticiones_sesion", 1.0) * latency)
-        for d in vivo["dedicadas"]:
-            m = ep.get(d["estado"], 0.0)
-            users += d["sesiones_s"] * m * (d.get("sesion_s", 0.0) + d.get("pasos", 1) * latency)
-            rows.append({"index": d["estado"], "name": d["nombre"], "x1_rps": d["rps_x1"], "multiplier": m,
-                         "requested_rps": d["rps_x1"] * (g + m), "dedicated_rps": d["rps_x1"] * m})
+        rows = _endpoint_rows(vivo, g, ep)
         for r in rows:
             r.update(live.get("endpoints", {}).get(r["name"], {}))
-        active = math.ceil(vivo["clientes"] * g) if g else 0
+        users = g + sum(ep.values())
         threads = cfg.get("threads")
+        x1_users = _users_x1(vivo)
         return {**st, "configured": True, "run": cfg.get("run"), "scenario": cfg.get("scenario"),
                 "mode": cfg.get("mode"), "x1": {"sessions_h": vivo["sesiones_h_x1"], "rps": vivo["rps_x1"],
-                                                 "clients_h": vivo["clientes"], "hours": vivo.get("horas")},
-                "sessions_rps": vivo["rps_x1"] * g, "requested_users": users,
-                "accounts": {"active": active, "pool": vivo["pool"], "reused": active > vivo["pool"]},
-                "threads": threads, "generator_limit": bool(threads and users > threads * THREADS_SHARE),
+                                                 "users": x1_users, "clients_h": vivo["clientes"],
+                                                 "hours": vivo.get("horas")},
+                "times_normal": g / x1_users if x1_users else None,
+                "sessions_rps": _per_session_user_rps(vivo) * g, "requested_users": users,
+                "max_users": threads, "threads": threads, "generator_limit": bool(threads and users > threads),
                 "endpoints": rows, "live": live.get("total", {}), "changes": changes, "auto": auto}
 
     def _live(self, run: str | None, scenario: str | None) -> dict:
@@ -470,13 +450,14 @@ class Control:
         with self.lock:
             cfg, st = self.config, self._state()
             auto = json.loads(json.dumps(self.auto)) if self.auto else None
-        lines = ["# HELP morfeo_stress_multiplier Multiplier of the normal traffic set on the stress control panel",
+        lines = ["# HELP morfeo_stress_multiplier Users at once set on the stress control panel (sessions, and the "
+                 "dedicated users of each endpoint)",
                  "# TYPE morfeo_stress_multiplier gauge"]
         if cfg and st["running"]:
             labels = f'run="{_esc(cfg.get("run", "?"))}",scenario="{_esc(cfg.get("scenario", "?"))}"'
             lines.append(f'morfeo_stress_multiplier{{{labels},endpoint="(sessions)"}} {st["global"]}')
             for d in cfg["vivo"]["dedicadas"]:
-                m = st["endpoints"].get(str(d["estado"]), 0.0)
+                m = st["endpoints"].get(str(d["estado"]), 0)
                 lines.append(f'morfeo_stress_multiplier{{{labels},endpoint="{_esc(d["nombre"])}"}} {m}')
         if cfg and auto:
             # the moment each step started and the moment the staircase ended: marks on the Grafana charts
@@ -499,11 +480,40 @@ class Control:
         return "\n".join(lines) + "\n"
 
 
-def _mult(v) -> float:
+def _users(v) -> int:
     x = float(v)
     if not math.isfinite(x) or x < 0:
-        raise ValueError("a multiplier is a number of 0 or more")
-    return min(x, MAX_MULTIPLIER)
+        raise ValueError("a number of users is 0 or more")
+    return int(min(round(x), MAX_USERS))
+
+
+def _users_x1(vivo: dict) -> float:
+    """Users at once with the normal traffic of the logs (Little's law), for "x times the normal traffic"."""
+    if vivo.get("usuarios_x1") is not None:
+        return float(vivo["usuarios_x1"])
+    return vivo.get("sesiones_s", 0.0) * vivo.get("sesion_s", 0.0)
+
+
+def _per_session_user_rps(vivo: dict) -> float:
+    """Requests per second of one user that follows the sessions of the logs (without the answer time)."""
+    x1 = _users_x1(vivo)
+    return vivo.get("rps_x1", 0.0) / x1 if x1 > 0 else 0.0
+
+
+def _endpoint_rows(vivo: dict, g: int, ep: dict) -> list[dict]:
+    """One row per endpoint: its normal traffic, its dedicated users and the requests per second asked of it (the
+    share of the session users plus its dedicated users; None when the logs give no pace for a dedicated user)."""
+    x1 = _users_x1(vivo)
+    rows = []
+    for d in vivo["dedicadas"]:
+        users = ep.get(d["estado"], 0)
+        from_sessions = d["rps_x1"] / x1 * g if x1 > 0 else 0.0
+        pace = d.get("rps_usuario")
+        dedicated = users * pace if pace is not None else (None if users else 0.0)
+        rows.append({"index": d["estado"], "name": d["nombre"], "x1_rps": d["rps_x1"], "users": users,
+                     "multiplier": users, "requested_rps": None if dedicated is None else from_sessions + dedicated,
+                     "dedicated_rps": dedicated})
+    return rows
 
 
 def _value(row: dict) -> float | None:
@@ -515,7 +525,7 @@ def _value(row: dict) -> float | None:
 
 
 def _level(x: float) -> str:
-    return "x" + format(x, ".10g")   # x1000000, not x1e+06
+    return format(int(x), "d") + " users"   # the label of a step on the Grafana marks
 
 
 def _restored(saved: dict) -> dict:
@@ -523,15 +533,8 @@ def _restored(saved: dict) -> dict:
     a = {k: v for k, v in saved.items() if k not in ("next_in_s", "failing_for_s")}
     a.update(breach_since=None, tick_at=None)
     a.setdefault("held_s", 0.0)
-    a.setdefault("base_latency_s", None)
     a.setdefault("stopping", False)
     return a
-
-
-def _latency_s(m: dict) -> float:
-    """The mean answer time of the last figures (the p95 when there is no mean), in seconds."""
-    ms = m.get("mean_ms") if m.get("mean_ms") is not None else m.get("p95_ms")
-    return (ms or 0.0) / 1000
 
 
 def _esc(v) -> str:
@@ -574,6 +577,7 @@ cursor:pointer}button:hover,button:focus-visible{border-color:var(--accent);outl
 .banner{border-radius:8px;padding:10px 14px;margin:8px 0;font-weight:600}
 .banner.break{background:#3a1210;border:1px solid var(--bad)}.banner.gen{background:#201a0c;border:1px solid var(--warn)}
 .banner.man{background:#0f1c2e;border:1px solid var(--accent)}
+td.focus button{padding:4px 10px;font-size:12px}td.focus button.on{border-color:var(--accent);color:var(--accent)}
 </style>
 <h1>Stress control</h1>
 <p class="sub" id="sub">Waiting for the lab…</p>
@@ -584,7 +588,7 @@ cursor:pointer}button:hover,button:focus-visible{border-color:var(--accent);outl
   <div id="autoBanner"></div>
   <div class="row"><span class="big" id="autoLevel"></span><span class="muted" id="autoText"></span></div>
   <div class="row">
-    <label for="autoStep">Step (x of normal)</label><input type="number" id="autoStep" min="0" step="any">
+    <label for="autoStep">Step (users)</label><input type="number" id="autoStep" min="1" step="1">
     <label for="autoHold">Hold (s)</label><input type="number" id="autoHold" min="5" max="3600" step="1">
     <button id="autoApply">Apply</button><button id="autoPause">Pause</button><button id="autoBack">Step back</button>
   </div>
@@ -593,67 +597,84 @@ cursor:pointer}button:hover,button:focus-visible{border-color:var(--accent);outl
   <p class="muted" style="margin:6px 0 0">Moving any slider below hands the load over to you: the staircase stops.</p>
 </div>
 <div class="card" id="globalCard">
-  <h2>All traffic, with the share of the logs (Markov sessions)</h2>
-  <div class="ctl"><div><input type="range" id="g" min="0" max="1000" step="1" aria-label="Global multiplier">
+  <h2>Users at once, following the sessions of the logs (every endpoint, with the share of the logs)</h2>
+  <div class="ctl"><div><input type="range" id="g" min="0" max="1000" step="1" aria-label="Users in sessions">
   <div class="scale" id="gscale"></div></div>
-  <input type="number" id="gn" min="0" step="any" aria-label="Global multiplier, any value"></div>
+  <input type="number" id="gn" min="0" step="1" aria-label="Users in sessions, any number"></div>
   <p class="muted" id="gtext" style="margin:6px 0 0"></p>
 </div>
-<div class="card"><h2>Force one endpoint (users that only call it, on top of the sessions)</h2>
-<div class="tbl"><table><thead><tr><th>Endpoint</th><th>Extra load (x of its normal traffic)</th>
+<div class="card"><h2>Force one endpoint: dedicated users that only call it</h2>
+<p class="muted" style="margin:0 0 8px">They come on top of the users above. <b>Focus</b> leaves only that endpoint:
+the users above and the other endpoints go to 0.</p>
+<div class="tbl"><table><thead><tr><th>Endpoint</th><th>Dedicated users</th><th></th>
 <th>Normal (x1)</th><th>Requested</th><th>Actual</th><th>p95</th><th>Server errors</th><th>4xx</th></tr></thead>
 <tbody id="rows"></tbody></table></div></div>
 <script>
 "use strict";
-let lo=-1, hi=2, status=null, sending={}, editing=null;
+// The sliders are logarithmic from 1 user to the most users the generators can have at once (their threads): the
+// top does not move. The box next to each one takes any number; above the top, a warning says the generators are
+// the limit.
+let hi=4, status=null, sending={};
 const $=id=>document.getElementById(id);
-function toPos(m){if(!(m>0))return 0;const l=Math.log10(m);return Math.max(1,Math.min(1000,Math.round((l-lo)/(hi-lo)*1000)))}
-function toMult(p){return p<=0?0:+Math.pow(10,lo+(p/1000)*(hi-lo)).toPrecision(3)}
-function grow(m){while(m>Math.pow(10,hi)*0.999){hi+=1}}
+function top_(){return Math.pow(10,hi)}
+function toPos(u){if(!(u>0))return 0;return Math.max(1,Math.min(1000,Math.round(Math.log10(u)/hi*1000)))}
+function toUsers(p){return p<=0?0:Math.max(1,Math.round(Math.pow(10,(p/1000)*hi)))}
 function fmt(x,d=2){if(x===null||x===undefined||!isFinite(x))return "–";return x>=1000?Math.round(x).toLocaleString("en"):(+x).toFixed(d)}
 function pct(x){return x===null||x===undefined?"–":fmt(x,2)+" %"}
 function cls(x,a,b){return x===null||x===undefined?"muted":x>=b?"bad":x>=a?"warn":"ok"}
-// each label where its value is on the slider (logarithmic): "x1" is not in the middle
-function scale(){$("gscale").innerHTML=[["off",0],["x1",toPos(1)/10],["x"+Math.pow(10,hi).toLocaleString("en"),100]]
-  .map(t=>'<span style="left:'+t[1]+'%">'+t[0]+"</span>").join("")}
+function users(x){return x==null?"–":Math.round(x).toLocaleString("en")}
+// each label where its value is on the slider (logarithmic)
+function scale(){const s=status||{},x1=s.x1&&s.x1.users;const marks=[["0",0],["1",0.1]];
+  if(x1>=2&&x1<top_()/2)marks.push(["x1 = "+users(x1),toPos(x1)/10]);
+  marks.push([users(top_())+(s.max_users?" (max)":""),100]);
+  $("gscale").innerHTML=marks.map(t=>'<span style="left:'+t[1]+'%">'+t[0]+"</span>").join("")}
 async function send(body,key){sending[key]=true;
   try{const r=await fetch("/api/set",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(r.ok){status=Object.assign(status||{},await r.json())}}catch(e){} finally{setTimeout(()=>{sending[key]=false},600)}}
 let timers={};function later(key,fn){clearTimeout(timers[key]);timers[key]=setTimeout(fn,250)}
-function setGlobal(m){grow(m);scale();$("g").value=toPos(m);$("gn").value=m;later("g",()=>send({global:m},"g"))}
-$("g").addEventListener("input",e=>{const m=toMult(+e.target.value);if(+e.target.value>=1000)hi+=1;setGlobal(m)});
-$("gn").addEventListener("change",e=>setGlobal(Math.max(0,+e.target.value||0)));
-function setEp(i,m){grow(m);const s=$("s"+i),n=$("n"+i);s.value=toPos(m);n.value=m;
-  later("e"+i,()=>send({endpoints:{[i]:m}},"e"+i))}
+function setGlobal(u){$("g").value=toPos(u);$("gn").value=u;later("g",()=>send({global:u},"g"))}
+$("g").addEventListener("input",e=>setGlobal(toUsers(+e.target.value)));
+$("gn").addEventListener("change",e=>setGlobal(Math.max(0,Math.round(+e.target.value||0))));
+function setEp(i,u){const s=$("s"+i),n=$("n"+i);s.value=toPos(u);n.value=u;later("e"+i,()=>send({endpoints:{[i]:u}},"e"+i))}
+// Focus: only this endpoint. Its dedicated users keep their number, or take the users the test had (at least 1)
+function focus(i){const s=status;if(!s)return;const r=s.endpoints.find(x=>x.index===i)||{};
+  const u=Math.max(1,r.users||0,(r.users?0:s.requested_users||0));const eps={};
+  s.endpoints.forEach(x=>{eps[x.index]=x.index===i?u:0});
+  $("g").value=0;$("gn").value=0;s.endpoints.forEach(x=>{$("s"+x.index).value=toPos(eps[x.index]);$("n"+x.index).value=eps[x.index]});
+  send({global:0,endpoints:eps},"focus")}
 function render(){const s=status;if(!s)return;
   if(!s.configured||!s.running){$("sub").textContent=s.configured?"The stress test has ended. Start another one with morfeo-lab stress.":
     "No stress test is running. Start one with: morfeo-lab stress <plan.jmx>";
     document.body.classList.add("off");if(!s.configured)return}else{document.body.classList.remove("off")}
+  if(s.max_users)hi=Math.max(1,Math.log10(s.max_users));
   if(s.running)$("sub").textContent="Run "+s.run+" · "+s.scenario+" · x1 = normal traffic of the logs: "+fmt(s.x1.sessions_h,1)+
-    " sessions/h, "+fmt(s.x1.rps,4)+" req/s, "+s.x1.clients_h+" clients/h";
-  const L=s.live||{};
-  $("tiles").innerHTML=[["Requested req/s",fmt(s.endpoints.reduce((a,r)=>a+r.requested_rps,0))],
-    ["Actual req/s",fmt(L.rps)],["Users (requested)",fmt(s.requested_users,0)],
-    ["Generator threads",s.threads?fmt(s.threads,0):"–"],
-    ["Server errors",'<span class="'+cls(L.fail_pct,1,5)+'">'+pct(L.fail_pct)+"</span>"],
-    ["4xx",'<span class="'+cls(L.c4xx_pct,20,50)+'">'+pct(L.c4xx_pct)+"</span>"],
-    ["Active accounts",fmt(s.accounts.active,0)+" / "+fmt(s.accounts.pool,0)]]
+    " sessions/h = "+fmt(s.x1.users,2)+" users at once, "+fmt(s.x1.rps,4)+" req/s";
+  const L=s.live||{},req=s.endpoints.reduce((a,r)=>a+(r.requested_rps||0),0);
+  $("tiles").innerHTML=[["Users asked for",users(s.requested_users)],["Users inside (generators)",users(L.users)],
+    ["Most users at once",s.max_users?users(s.max_users):"–"],["Requested req/s (approx.)",fmt(req)],
+    ["Actual req/s",fmt(L.rps)],["Server errors",'<span class="'+cls(L.fail_pct,1,5)+'">'+pct(L.fail_pct)+"</span>"],
+    ["4xx",'<span class="'+cls(L.c4xx_pct,20,50)+'">'+pct(L.c4xx_pct)+"</span>"]]
     .map(t=>'<div class="tile"><b>'+t[1]+"</b><span>"+t[0]+"</span></div>").join("");
-  const notes=[];if(s.generator_limit)notes.push("The users requested are close to the threads of the generators ("+s.threads+
-    "): above that the generators, not the server, set the limit. Use more --generators.");
-  if(s.accounts.reused)notes.push("More active clients than accounts: accounts are being reused (raise --pool-size of morfeo jmeter).");
+  const notes=[];if(s.generator_limit)notes.push("You asked for "+users(s.requested_users)+" users and the generators "+
+    "can have "+users(s.max_users)+" at once (one per thread): the ones above that wait outside. Use more --generators "+
+    "or --max-users.");
   $("notes").innerHTML=notes.map(n=>'<div class="note">'+n+"</div>").join("");
-  if(!sending.g&&document.activeElement!==$("gn")&&document.activeElement!==$("g")){grow(s.global);scale();$("g").value=toPos(s.global);$("gn").value=s.global}
-  $("gtext").textContent="x"+fmt(s.global,2)+" of the normal traffic: "+fmt(s.sessions_rps)+" req/s in sessions that follow the logs";
+  if(!sending.g&&!sending.focus&&document.activeElement!==$("gn")&&document.activeElement!==$("g")){$("g").value=toPos(s.global);$("gn").value=s.global}
+  $("gtext").textContent=users(s.global)+" users"+(s.times_normal==null?"":" = x"+fmt(s.times_normal,s.times_normal<10?2:0)+
+    " of the normal traffic")+": about "+fmt(s.sessions_rps)+" req/s in sessions that follow the logs (more if the server answers fast, fewer if it is slow)";
   const tb=$("rows");if(tb.children.length!==s.endpoints.length){tb.innerHTML=s.endpoints.map(r=>
     "<tr><td class=name>"+r.name.replace(/</g,"&lt;")+"</td><td><div class=ctl><input type=range min=0 max=1000 id=s"+r.index+
-    " aria-label='Multiplier'><input type=number min=0 step=any id=n"+r.index+"></div></td><td id=x"+r.index+
+    " aria-label='Dedicated users'><input type=number min=0 step=1 id=n"+r.index+"></div></td><td class=focus>"+
+    "<button id=b"+r.index+" title='Only this endpoint: everything else goes to 0'>Focus</button></td><td id=x"+r.index+
     "></td><td id=q"+r.index+"></td><td id=a"+r.index+"></td><td id=p"+r.index+"></td><td id=f"+r.index+"></td><td id=c"+r.index+"></td></tr>").join("");
-    s.endpoints.forEach(r=>{$("s"+r.index).addEventListener("input",e=>{if(+e.target.value>=1000)hi+=1;setEp(r.index,toMult(+e.target.value))});
-      $("n"+r.index).addEventListener("change",e=>setEp(r.index,Math.max(0,+e.target.value||0)))})}
+    s.endpoints.forEach(r=>{$("s"+r.index).addEventListener("input",e=>setEp(r.index,toUsers(+e.target.value)));
+      $("n"+r.index).addEventListener("change",e=>setEp(r.index,Math.max(0,Math.round(+e.target.value||0))));
+      $("b"+r.index).addEventListener("click",()=>focus(r.index))})}
+  const focused=s.global===0&&s.endpoints.filter(r=>r.users>0).length===1;
   s.endpoints.forEach(r=>{const i=r.index;
-    if(!sending["e"+i]&&document.activeElement!==$("n"+i)&&document.activeElement!==$("s"+i)){grow(r.multiplier);$("s"+i).value=toPos(r.multiplier);$("n"+i).value=r.multiplier}
-    $("x"+i).textContent=fmt(r.x1_rps,4)+" req/s";$("q"+i).textContent=fmt(r.requested_rps)+" req/s";
+    if(!sending["e"+i]&&!sending.focus&&document.activeElement!==$("n"+i)&&document.activeElement!==$("s"+i)){$("s"+i).value=toPos(r.users);$("n"+i).value=r.users}
+    $("b"+i).classList.toggle("on",focused&&r.users>0);
+    $("x"+i).textContent=fmt(r.x1_rps,4)+" req/s";$("q"+i).textContent=r.requested_rps==null?"as fast as it answers":fmt(r.requested_rps)+" req/s";
     $("a"+i).textContent=fmt(r.rps)+" req/s";$("p"+i).innerHTML=r.p95_s==null?"–":fmt(r.p95_s*1000,0)+" ms";
     $("f"+i).innerHTML='<span class="'+cls(r.fail_pct,1,5)+'">'+pct(r.fail_pct)+"</span>";
     $("c"+i).innerHTML='<span class="'+cls(r.c4xx_pct,20,50)+'">'+pct(r.c4xx_pct)+"</span>"});scale()}
@@ -663,9 +684,9 @@ $("autoPause").addEventListener("click",()=>auto({action:status&&status.auto&&st
 $("autoBack").addEventListener("click",()=>auto({action:"back"}));
 $("autoApply").addEventListener("click",()=>auto({action:"set",step:+$("autoStep").value,hold_s:+$("autoHold").value}));
 function renderAuto(s){const a=s.auto,card=$("autoCard");card.hidden=!a;if(!a)return;
-  const target=a.target==="global"?"all traffic (share of the logs)":(s.endpoints.find(r=>r.index===a.target)||{}).name;
-  $("autoLevel").textContent="x"+fmt(a.level,2);
-  const last=a.last||{};$("autoText").textContent=" of the normal traffic on "+target+
+  const target=a.target==="global"?"in sessions (share of the logs)":"only on "+(s.endpoints.find(r=>r.index===a.target)||{}).name;
+  $("autoLevel").textContent=users(a.level)+" users";
+  const last=a.last||{};$("autoText").textContent=" "+target+
     (a.active?(a.paused?" · paused":a.step_started==null?" · waiting for the first requests":
       " · next step in "+fmt(a.next_in_s,0)+" s"):"")+
     (a.failing_for_s?" · failing for "+fmt(a.failing_for_s,0)+" s":"");
@@ -674,17 +695,16 @@ function renderAuto(s){const a=s.auto,card=$("autoCard");card.hidden=!a;if(!a)re
   $("autoPause").textContent=a.paused?"Resume":"Pause";
   ["autoPause","autoBack","autoApply"].forEach(id=>$(id).disabled=!a.active);
   const d=a.detail||{};let b="";
-  if(a.outcome==="break")b='<div class="banner break">The server broke at x'+fmt(a.level,2)+": "+
-    (d.cause==="no_answers"?"no answers while "+fmt(d.users,0)+" users waited":
-     d.cause==="slow"?"it is slowing down, "+fmt(d.mean_ms,0)+" ms per answer ("+fmt(d.base_latency_ms,0)+" at the start)":
+  if(a.outcome==="break")b='<div class="banner break">The server broke with '+users(a.level)+" users: "+
+    (d.cause==="no_answers"?"no answers while "+users(d.users)+" users waited":
      pct(d.fail_pct)+" server errors, p95 "+(d.p95_ms==null?"–":fmt(d.p95_ms,0)+" ms"))+". Last healthy step: "+
-    (d.last_healthy_level==null?"none":"x"+fmt(d.last_healthy_level,2))+". The lab stops the test.</div>";
-  else if(a.outcome==="generator_limit")b='<div class="banner gen">The generators are the limit: the next step (x'+
-    fmt(d.next_level,2)+") needs "+fmt(d.users_needed,0)+" users at once and they have "+fmt(d.threads,0)+
-    " threads. The server was healthy at x"+fmt(a.level,2)+". Use more --generators.</div>";
-  else if(a.outcome==="manual")b='<div class="banner man">You took over at x'+fmt(d.level,2)+": the staircase stopped.</div>";
+    (d.last_healthy_level==null?"none":users(d.last_healthy_level)+" users")+". The lab stops the test.</div>";
+  else if(a.outcome==="generator_limit")b='<div class="banner gen">The generators are the limit: the next step ('+
+    users(d.next_level)+" users) needs "+users(d.users_needed)+" users at once and they can have "+users(d.threads)+
+    ". The server was healthy with "+users(a.level)+" users. Use more --generators.</div>";
+  else if(a.outcome==="manual")b='<div class="banner man">You took over at '+users(d.level)+" users: the staircase stopped.</div>";
   $("autoBanner").innerHTML=b;
-  $("autoRows").innerHTML=a.steps.map(t=>"<tr><td>x"+fmt(t.level,2)+"</td><td>"+fmt(t.requested_rps)+" req/s</td><td>"+
+  $("autoRows").innerHTML=a.steps.map(t=>"<tr><td>"+users(t.level)+" users</td><td>"+fmt(t.requested_rps)+" req/s</td><td>"+
     fmt(t.rps)+" req/s</td><td>"+(t.p95_ms==null?"–":fmt(t.p95_ms,0)+" ms")+'</td><td class="'+cls(t.fail_pct,1,5)+'">'+
     pct(t.fail_pct)+"</td><td>"+pct(t.c4xx_pct)+"</td></tr>").join("")}
 async function poll(once){try{const r=await fetch("/api/status",{cache:"no-store"});status=await r.json();render();

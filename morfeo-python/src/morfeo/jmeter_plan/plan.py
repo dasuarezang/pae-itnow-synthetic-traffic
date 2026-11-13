@@ -1906,29 +1906,55 @@ def render_plan(
 
 def live_arrival_script() -> str:
     script = live.GROOVY_LIVE_ARRIVAL.replace("{loader}", GROOVY_LOADER)
+    script = script.replace("FICHERO_USUARIOS", live.USERS_FILE)
     for token, value in (("REFRESCO", live.CONTROL_REFRESH_MS), ("ESPERA_MAX", live.MAX_IDLE_WAIT_MS),
-                         ("RESINCRONIZAR", live.RESYNC_MS), ("RESUMEN", live.SUMMARY_MS)):
+                         ("RESUMEN", live.SUMMARY_MS)):
         script = script.replace(token, f"{value}L")
+    script = script.replace("ENTRADA", str(live.ENTRY_SPREAD_MS))   # rng.nextInt(int)
     return script + live.GROOVY_LIVE_CONTROL + GROOVY_SAMPLE_ROW
 
 
+def live_think_script() -> str:
+    """La espera de los logs dentro de un cierre, dormida a trozos y cortada si el panel cambia al usuario. La función
+    rolCambiado viene con GROOVY_LIVE_NEXT_STATE: se añade aquí también, cada script de JMeter es independiente."""
+    body = live.GROOVY_LIVE_THINK.replace("{think}", GROOVY_THINK_TIME)
+    helper = live.GROOVY_LIVE_NEXT_STATE[live.GROOVY_LIVE_NEXT_STATE.index("// ¿Ha cambiado el panel"):]
+    return _live_control(body + helper)
+
+
+def live_next_state_script() -> str:
+    return _live_control(live.GROOVY_LIVE_NEXT_STATE) + GROOVY_SAMPLE_ROW
+
+
+def _live_control(script: str) -> str:
+    """rolCambiado relee el panel con leerControl cuando toca: cada script de JMeter es independiente."""
+    return (script + live.GROOVY_LIVE_CONTROL).replace("REFRESCO", f"{live.CONTROL_REFRESH_MS}L")
+
+
 def add_live_group(plan: Node, opts: Options, specs: list[RequestSpec], create_index: int) -> None:
-    """El grupo de hilos del modo en vivo: llegadas reguladas por el panel, sesiones Markov y usuarios dedicados."""
+    """El grupo de hilos del modo en vivo: un usuario por hilo, dentro o fuera según pida el panel; sesiones Markov y
+    usuarios dedicados. Los hilos (el máximo de usuarios a la vez) los pone el lab al lanzar (propiedad live_threads);
+    sin ella, --max-threads."""
     tg = plan.add(
         thread_group(
-            f"estrés en vivo: {opts.max_threads} hilos por generador, hasta {opts.live_seconds} s",
+            f"estrés en vivo: un usuario por hilo (live_threads, {opts.max_threads} si no se indica), hasta "
+            f"{opts.live_seconds} s",
             opts.max_threads, kind="normal", loops=-1, duration_s=opts.live_seconds, delay_s=0,
         )
     )
+    for el in tg.el.findall("intProp"):
+        if el.get("name") == "ThreadGroup.num_threads":
+            el.tag, el.text = "stringProp", "${__P(live_threads," + str(opts.max_threads) + ")}"
     tg.add(response_assertion("2xx, 3xx y 4xx son respuestas válidas; 5xx es fallo", "[234][0-9][0-9]"))
-    start = tg.add(flow_action("Llegada (sesión o usuario dedicado)"))
-    start.add(jsr223("JSR223Timer", "Llegada en vivo (multiplicadores del panel; morfeo_generators)",
+    start = tg.add(flow_action("Usuario: dentro o fuera (sesión o endpoint dedicado)"))
+    start.add(jsr223("JSR223Timer", "Usuario en vivo (usuarios pedidos en el panel; morfeo_generators)",
                      live_arrival_script(), "1"))
     loop = tg.add(Node("WhileController", "WhileController", "WhileControllerGui", "Peticiones de la sesión"))
     loop.prop("string", "WhileController.condition", var_ref(VAR_CONTINUE))
-    loop.add(jsr223("JSR223Timer", "Tiempo de espera (think time)", GROOVY_THINK_TIME))
+    loop.add(jsr223("JSR223Timer", "Tiempo de espera (think time; se corta si el panel cambia al usuario)",
+                    live_think_script()))
     loop.add(jsr223("JSR223PostProcessor", "Siguiente estado (Markov o el mismo endpoint)",
-                    live.GROOVY_LIVE_NEXT_STATE + GROOVY_SAMPLE_ROW))
+                    live_next_state_script()))
     switch = loop.add(Node("SwitchController", "SwitchController", "SwitchControllerGui", "Petición del estado actual"))
     switch.prop("string", "SwitchController.value", var_ref(VAR_STATE))
     for i, spec in enumerate(specs):
