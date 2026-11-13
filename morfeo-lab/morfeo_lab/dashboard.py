@@ -250,7 +250,7 @@ def controls_panel(stop_url: str, kill_url: str, stress_url: str = "http://local
         f'<a href="{stress_url}" target="_blank" rel="noopener" style="{button};background:{STRESS_COLOR};'
         'color:#fff;font-weight:600">&#9881;&nbsp; Stress control</a>'
         f'<div style="{note};opacity:.85">Sliders that set the load of a <code>morfeo-lab stress</code> test, '
-        'from x1 (the normal traffic of the logs) up.</div></td>'
+        'in users at once, with a Focus button per endpoint.</div></td>'
         f'<td style="{cell};border:2px solid {STOP_COLOR}">'
         f'<a href="{stop_url}" target="_blank" rel="noopener" style="{button};background:{STOP_COLOR};'
         'color:#1a1a1a;font-weight:600">&#9632;&nbsp; Stop the test</a>'
@@ -589,7 +589,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
         # only during a `morfeo-lab stress` test: what the sliders of the control panel asked for, and when
         ts("Stress control: users at once set on the panel (sessions, and the dedicated users of each endpoint)",
            [target(f"max by (endpoint) (morfeo_stress_multiplier{{{S}}})", "{{endpoint}}", "A")],
-           "short", w=24, decimals=2, axis_label="x normal traffic", legend_calcs=["last", "max"], fill=0),
+           "short", w=24, decimals=0, axis_label="users at once", legend_calcs=["last", "max"], fill=0),
     ], h=6)
 
     # ============ What is sent

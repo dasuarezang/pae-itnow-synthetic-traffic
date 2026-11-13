@@ -8,7 +8,8 @@
   (`morfeo jmeter --mode live`) is one user with a fixed number: it is inside when its number is below what the panel
   asks for, and then it is a client with its own account that runs sessions one after another, with the think times of
   the logs; otherwise it waits outside without sending anything. Users that come in arrive within 3 s, not all in the
-  same millisecond; users that leave finish their session first. Before, a fixed pool of threads started sessions
+  same millisecond; users that leave (or change endpoint, with Focus) end their session after the request they are
+  in, and stop a think time within half a second. Before, a fixed pool of threads started sessions
   more or less often, so Grafana always showed the same users.
 - **Virtual users in Grafana** are the users inside: the plan writes them every 2 s and the exporter of the generator
   publishes them as `morfeo_active_threads`.

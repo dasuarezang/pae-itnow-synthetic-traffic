@@ -53,8 +53,8 @@ USERS_FILE = "/work/out/live-users.txt"   # usuarios dentro en este generador, p
 # Los scripts se escriben sin la secuencia dólar-llave (JMeter la interpretaría antes que Groovy).
 
 GROOVY_LIVE_CONTROL = """
-// Multiplicadores actuales: global y uno por endpoint dedicado. Un solo hilo los lee a la vez; los demás usan los
-// últimos leídos. Si el panel no responde, se mantienen los últimos (y, si nunca respondió, no hay carga).
+// Usuarios pedidos ahora: los de sesión (global) y los dedicados de cada endpoint. Un solo hilo los lee a la vez; los demás usan los
+// últimos leídos. Si el panel no responde, se mantienen los últimos usuarios (y, si nunca respondió, no hay carga).
 Map leerControl(Map V, Map viejo, long ahora, def props, def log) {
     int n = ((List) V.dedicadas).size()
     String url = props.getProperty('control_url', '').trim()
@@ -78,7 +78,7 @@ Map leerControl(Map V, Map viejo, long ahora, def props, def log) {
             if (j.running == false && viejo != null) {
                 // the panel lost its state (a new pod) in the middle of the test: keep the last multipliers
                 if (!(viejo.avisado ?: false)) {
-                    log.warn('MORFEO: el panel de control dice que no hay prueba; se mantienen los últimos multiplicadores')
+                    log.warn('MORFEO: el panel de control dice que no hay prueba; se mantienen los últimos usuarios')
                     viejo.avisado = true
                 }
                 viejo.leido = ahora
@@ -261,14 +261,33 @@ GROOVY_LIVE_THINK = """long espera = ({
 {think}
 })()
 long fin = System.currentTimeMillis() + espera
+def hilo = ctx.getThread()
 while (true) {
-    long falta = fin - System.currentTimeMillis()
-    if (falta <= 0L || rolCambiado(props, vars)) {
+    long ahora = System.currentTimeMillis()
+    long falta = fin - ahora
+    if (falta <= 0L || !sigueVivo(hilo, ahora) || rolCambiado(props, vars, log)) {
         break
     }
     Thread.sleep(Math.min(falta, 500L))
 }
 return 0L
+
+// La espera la duerme este script, no JMeter: tiene que dejarla si JMeter para el hilo (Stop, shutdown) o si llega la
+// hora de fin del grupo (la duración de la prueba).
+boolean sigueVivo(def hilo, long ahora) {
+    if (hilo == null) {
+        return true
+    }
+    long fin = hilo.getEndTime()
+    if (fin > 0L && ahora >= fin) {
+        return false
+    }
+    try {
+        return hilo.@running as boolean
+    } catch (Exception e) {
+        return true
+    }
+}
 """
 
 GROOVY_LIVE_SUMMARY = """// Resumen del modo en vivo de este generador, en jmeter.log y en la consola: cuántos usuarios llegó a tener dentro a
@@ -313,17 +332,29 @@ if (fijo >= 0) {
     }
 }
 // Si el panel ha cambiado lo que es este usuario (sale, o pasa a otro endpoint: el botón Focus), corta la sesión ya.
-if (rolCambiado(props, vars)) {
+if (rolCambiado(props, vars, log)) {
     vars.put('morfeo_seguir', 'false')
 }
 """ + """
 // ¿Ha cambiado el panel lo que es este usuario? -1 de sesión, i dedicado del endpoint i, -2 fuera.
-boolean rolCambiado(def props, def vars) {
+// Vuelve a leer el panel si toca: con todos los hilos dentro nadie pasa por la llegada, y Focus o bajar usuarios
+// tardarían lo que dura una sesión.
+boolean rolCambiado(def props, def vars, def log) {
     Map C = (Map) props.get('morfeo.control')
     String antes = vars.get('morfeo_rol')
     String su = vars.get('morfeo_u')
     if (C == null || antes == null || su == null) {
         return false
+    }
+    long ahora = System.currentTimeMillis()
+    def cerrojo = props.get('morfeo.control.cerrojo')
+    if (cerrojo != null && ahora - (long) C.leido > REFRESCO && cerrojo.tryLock()) {
+        try {
+            Map V = (Map) ((Map) ((Map) props.get('morfeo.modelo')).m).vivo
+            C = leerControl(V, (Map) props.get('morfeo.control'), ahora, props, log)
+        } finally {
+            cerrojo.unlock()
+        }
     }
     long u = Long.parseLong(su)
     long hasta = (long) Math.floor((double) C.global)

@@ -1919,7 +1919,16 @@ def live_think_script() -> str:
     rolCambiado viene con GROOVY_LIVE_NEXT_STATE: se añade aquí también, cada script de JMeter es independiente."""
     body = live.GROOVY_LIVE_THINK.replace("{think}", GROOVY_THINK_TIME)
     helper = live.GROOVY_LIVE_NEXT_STATE[live.GROOVY_LIVE_NEXT_STATE.index("// ¿Ha cambiado el panel"):]
-    return body + helper
+    return _live_control(body + helper)
+
+
+def live_next_state_script() -> str:
+    return _live_control(live.GROOVY_LIVE_NEXT_STATE) + GROOVY_SAMPLE_ROW
+
+
+def _live_control(script: str) -> str:
+    """rolCambiado relee el panel con leerControl cuando toca: cada script de JMeter es independiente."""
+    return (script + live.GROOVY_LIVE_CONTROL).replace("REFRESCO", f"{live.CONTROL_REFRESH_MS}L")
 
 
 def add_live_group(plan: Node, opts: Options, specs: list[RequestSpec], create_index: int) -> None:
@@ -1945,7 +1954,7 @@ def add_live_group(plan: Node, opts: Options, specs: list[RequestSpec], create_i
     loop.add(jsr223("JSR223Timer", "Tiempo de espera (think time; se corta si el panel cambia al usuario)",
                     live_think_script()))
     loop.add(jsr223("JSR223PostProcessor", "Siguiente estado (Markov o el mismo endpoint)",
-                    live.GROOVY_LIVE_NEXT_STATE + GROOVY_SAMPLE_ROW))
+                    live_next_state_script()))
     switch = loop.add(Node("SwitchController", "SwitchController", "SwitchControllerGui", "Petición del estado actual"))
     switch.prop("string", "SwitchController.value", var_ref(VAR_STATE))
     for i, spec in enumerate(specs):

@@ -146,6 +146,6 @@ class LiveUsers(unittest.TestCase):
             path.write_text("37\n", encoding="utf-8")
             self.assertIn('morfeo_active_threads{run="r"} 37', m.render(1))     # the users inside
             old = time.time() - exporter.LIVE_USERS_STALE_S - 5
-            os.utime(path, (old, old))                                         # the plan is not running any more
-            self.assertIn('morfeo_active_threads{run="r"} 2000', m.render(1))
+            os.utime(path, (old, old))                                         # the plan is stopping: nobody inside
+            self.assertIn('morfeo_active_threads{run="r"} 0', m.render(1))
             self.assertIsNone(exporter.live_users(str(Path(tmp) / "missing.txt"), time.time()))

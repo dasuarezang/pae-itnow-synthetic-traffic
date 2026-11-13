@@ -107,5 +107,18 @@ class CopyWhileWritten(unittest.TestCase):
         with mock.patch.object(generators, "run_to_files", side_effect=fake), \
                 mock.patch.object(generators, "untar_file"), tempfile.TemporaryDirectory() as tmp:
             g.pull("/work/out", Path(tmp))
-        self.assertIn("--warning=no-file-changed", calls["cmd"])
-        self.assertEqual(calls["ok"], (0, 1))
+        # tar's 1 is accepted inside the pod; kubectl exec failing itself (also 1) is still an error
+        self.assertEqual(calls["cmd"][calls["cmd"].index("sh"):], ["sh", "-c", generators.GeneratorPod.PULL_TAR,
+                                                                  "pull", "/work/out"])
+        self.assertIn("--warning=no-file-changed", generators.GeneratorPod.PULL_TAR)
+        self.assertIsNone(calls["ok"])
+
+    @unittest.skipUnless(shutil.which("sh") and shutil.which("tar") and sys.platform != "win32", "needs sh and tar")
+    def test_the_pull_script_lets_only_tar_warnings_through(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            ok = subprocess.run(["sh", "-c", generators.GeneratorPod.PULL_TAR, "pull", tmp], capture_output=True)
+            self.assertEqual(ok.returncode, 0)
+            bad = subprocess.run(["sh", "-c", generators.GeneratorPod.PULL_TAR, "pull", tmp + "/missing"],
+                                 capture_output=True)
+            self.assertGreater(bad.returncode, 1)
