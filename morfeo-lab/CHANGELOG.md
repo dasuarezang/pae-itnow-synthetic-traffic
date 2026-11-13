@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.3
+
+- **`resources` counts the CPU kind already uses on each node.** The network pod kindnet requests 100m on every
+  node, and `resources` shared out all the CPUs of Docker: with 8 CPUs it said that eight generators of 1 CPU fit,
+  and one stayed Pending ("Insufficient cpu"). Now it says 7 (and 3 of the default 2 CPUs, not 4), and warns about a
+  generator or an application that asks for more than what is left on a node.
+
 ## 1.5.2
 
 - **`run` no longer loses a test when it cannot follow it.** With 30,000 users on one machine the process of `run`
