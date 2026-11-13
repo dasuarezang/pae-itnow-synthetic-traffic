@@ -587,7 +587,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
     ], h=9)
     L.line([
         # only during a `morfeo-lab stress` test: what the sliders of the control panel asked for, and when
-        ts("Stress control: multipliers of the normal traffic (x1 = the logs)",
+        ts("Stress control: users at once set on the panel (sessions, and the dedicated users of each endpoint)",
            [target(f"max by (endpoint) (morfeo_stress_multiplier{{{S}}})", "{{endpoint}}", "A")],
            "short", w=24, decimals=2, axis_label="x normal traffic", legend_calcs=["last", "max"], fill=0),
     ], h=6)

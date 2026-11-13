@@ -274,7 +274,7 @@ Sirve para comprobar un modelo con otros logs, por ejemplo de otra semana.
 
 ```bash
 morfeo jmeter build/profile.json build/endpoints.json --requests build/requests.csv -o plan.jmx
-# carga regulada en vivo desde el panel del lab (morfeo-lab stress): x1 = el tráfico normal de los logs
+# carga regulada en vivo desde el panel del lab (morfeo-lab stress), en usuarios a la vez: cada hilo es un usuario
 morfeo jmeter build/profile.json build/endpoints.json --requests build/requests.csv --mode live -o estres.jmx
 ```
 

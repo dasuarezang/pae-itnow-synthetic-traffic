@@ -1,27 +1,30 @@
-"""Plan controlado en vivo (``morfeo jmeter --mode live``): la carga la regula el lab durante la prueba.
+"""Plan controlado en vivo (``morfeo jmeter --mode live``): el lab dice cuántos usuarios hay dentro en cada momento.
 
-Un único grupo de hilos recibe llegadas de dos tipos, cada una un proceso de Poisson y todas juntas uno solo:
+Cada hilo del grupo es **un usuario**, con un número fijo en toda la prueba (hilo × generadores + generador). El panel
+del lab pide cuántos usuarios quiere de cada tipo, y un hilo está dentro si su número cae por debajo; si no, espera
+sin enviar nada. Así los usuarios que muestra Grafana son los que de verdad están usando la aplicación:
 
-- **sesiones**: usuarios que siguen la cadena de Markov del perfil y sus esperas, como en los otros modos. Así el
-  reparto entre endpoints sale solo y se mantiene a cualquier carga. Su tasa es la de una hora normal (×1) por el
-  multiplicador global.
-- **usuarios dedicados** de un endpoint: repiten solo ese endpoint, con la espera que dan los logs después de él, en
-  sesiones de la longitud media. Su tasa es la que tiene ese endpoint en una hora normal, por su multiplicador.
+- **usuarios de sesión**: siguen la cadena de Markov del perfil y sus esperas, como en los otros modos, y al acabar
+  una sesión empiezan otra (un cliente nuevo, con otra cuenta). El reparto entre endpoints sale solo y se mantiene a
+  cualquier carga.
+- **usuarios dedicados** de un endpoint: repiten solo ese endpoint, con la espera que dan los logs después de él.
 
-Los multiplicadores los lee el plan cada 2 s del panel de control del lab (propiedad ``control_url``, la ruta
-``/state``); sin ella, de las propiedades ``stress_global`` y ``stress_ep_<i>``. Si cambian, las llegadas se vuelven
-a sortear con la tasa nueva al momento. Cada generador hace su parte (propiedades ``morfeo_generator`` y
-``morfeo_generators``).
+Los números (``global`` y uno por endpoint) los lee el plan cada 2 s del panel de control (propiedad ``control_url``,
+la ruta ``/state``); sin ella, de las propiedades ``stress_global`` y ``stress_ep_<i>``. Un usuario que entra lo hace
+en los segundos siguientes (no todos a la vez) y uno que sale termina antes su sesión. Cada generador tiene los
+usuarios de sus hilos (propiedades ``morfeo_generator`` y ``morfeo_generators``); el número de hilos lo pone el lab al
+lanzar (propiedad ``live_threads``) y es el máximo de usuarios a la vez.
 
 Las cuentas: el pool (``<pool_prefix>_p<n>``) y las cuentas de los usuarios dedicados (``<rich_prefix>_p<n>``, con
 saldo de sobra para que una retirada sea una retirada y no un "sin fondos") las da de alta el lab en la base de
-datos antes de la prueba. Con el multiplicador global ×m, las sesiones usan las ``clientes × m`` primeras cuentas
-del pool: con más tráfico, más clientes distintos, como en la vida real.
+datos antes de la prueba. Cada sesión usa la siguiente cuenta del pool de su usuario: con más usuarios, más clientes
+distintos, como en la vida real.
 
-×1 es la media de sesiones por hora de las horas con actividad: las que llegan a un tercio de la hora pico, o las de
-``--hours``. Nada depende de una aplicación o de unos logs concretos: los endpoints, el reparto, las esperas, la
-longitud de las sesiones, los clientes distintos por hora y, con ellos, el tamaño del pool salen del perfil y de
-``requests.csv``.
+×1 (el tráfico normal) es la media de sesiones por hora de las horas con actividad: las que llegan a un tercio de la
+hora pico, o las de ``--hours``. En usuarios a la vez es esa tasa por lo que dura una sesión (ley de Little): el
+panel lo usa para decir a cuántas veces el tráfico normal equivale un número de usuarios. Nada depende de una
+aplicación o de unos logs concretos: los endpoints, el reparto, las esperas, la longitud de las sesiones, los
+clientes distintos por hora y, con ellos, el tamaño del pool salen del perfil y de ``requests.csv``.
 """
 
 from __future__ import annotations
@@ -41,10 +44,11 @@ DEFAULT_RICH_PREFIX = "mjrich"
 DEFAULT_LIVE_SECONDS = 3600
 DEFAULT_LIVE_THREADS = 1000
 ACTIVE_SHARE_OF_PEAK = 1 / 3   # horas con actividad: las que llegan a esta parte de la hora pico
-CONTROL_REFRESH_MS = 2000      # cada cuánto se leen los multiplicadores
-MAX_IDLE_WAIT_MS = 2000        # un hilo sin llegada próxima vuelve a mirar como mucho tras esta espera
-RESYNC_MS = 5000               # llegadas más atrasadas que esto: el generador no da abasto, se descartan
-SUMMARY_MS = 30000             # cada cuánto deja el plan en jmeter.log sus llegadas empezadas y descartadas
+CONTROL_REFRESH_MS = 2000      # cada cuánto se leen los usuarios pedidos
+MAX_IDLE_WAIT_MS = 2000        # un hilo que no está dentro vuelve a mirar tras esta espera
+ENTRY_SPREAD_MS = 3000         # un usuario que entra empieza en algún momento de estos milisegundos
+SUMMARY_MS = 30000             # cada cuánto deja el plan en jmeter.log sus usuarios y sesiones
+USERS_FILE = "/work/out/live-users.txt"   # usuarios dentro en este generador, para el exportador del lab
 
 # Los scripts se escriben sin la secuencia dólar-llave (JMeter la interpretaría antes que Groovy).
 
@@ -106,8 +110,8 @@ Map leerControl(Map V, Map viejo, long ahora, def props, def log) {
 """
 
 GROOVY_LIVE_ARRIVAL = (
-    "// Llegada en vivo: espera a la siguiente llegada del grupo (sesión o usuario dedicado), la elige y prepara\n"
-    "// el usuario y el primer estado. Parámetro: índice del grupo de hilos.\n"
+    "// Usuario en vivo: cada hilo es un usuario con un número fijo. Mira cuántos usuarios pide el panel y, si el\n"
+    "// suyo cae dentro, prepara su sesión (de la cadena de Markov o de su endpoint); si no, espera fuera.\n"
     + "{loader}"
     + """
 Map V = (Map) M.vivo
@@ -141,111 +145,97 @@ if (C == null) {
     }
 }
 
-// Tasas de este generador: sesiones por el global y cada endpoint dedicado por el suyo.
+// Usuarios pedidos, en total (todos los generadores): primero los de sesión y luego los de cada endpoint dedicado.
 List D = (List) V.dedicadas
 double[] ep = (double[]) C.ep
-double rs = ((double) V.sesiones_s) * ((double) C.global)
-double[] rd = new double[D.size()]
-double total = rs
+long G = (long) Math.floor((double) C.global)
+long[] hasta = new long[D.size()]
+long total = G
 for (int i = 0; i < D.size(); i++) {
-    rd[i] = ((double) D[i].sesiones_s) * ep[i]
-    total += rd[i]
+    total += (long) Math.floor(ep[i])
+    hasta[i] = total
 }
-double generadores = Math.max(1d, Double.parseDouble(props.getProperty('morfeo_generators', '1').trim()))
-double tasa = total / generadores
+int generadores = Math.max(1, Integer.parseInt(props.getProperty('morfeo_generators', '1').trim()))
+int generador = Integer.parseInt(props.getProperty('morfeo_generator', '0').trim())
+int hilos = ctx.getThreadGroup().getNumThreads()
+long u = (long) ctx.getThreadNum() * generadores + generador
 
-// Un solo proceso de Poisson por generador, compartido por sus hilos. Si cambian los multiplicadores, la siguiente
-// llegada se vuelve a sortear desde ahora con la tasa nueva.
+// Los usuarios dentro de este generador (sus hilos con número por debajo del total), para el exportador del lab y
+// el resumen: uno de cada generadores, empezando por el suyo.
+long dentro = total <= generador ? 0L : Math.min((long) hilos, Math.floorDiv(total - 1L - generador, (long) generadores) + 1L)
 String clave = 'morfeo.vivo.' + org.apache.jmeter.threads.JMeterContextService.getTestStartTime()
 Map L = (Map) props.get(clave)
 if (L == null) {
     synchronized (props) {
         L = (Map) props.get(clave)
         if (L == null) {
-            long base = Long.parseLong(vars.get('morfeo_semilla').trim()) * 1000003L
-            base = base * 1000033L + Long.parseLong(props.getProperty('morfeo_generator', '0').trim())
             L = new HashMap()
-            L.rng = new Random(new SplittableRandom(base).nextLong())
-            L.siguiente = -1d
-            L.version = Long.MIN_VALUE
-            L.tasa = 0d
-            L.empezadas = 0L
-            L.tarde = 0L
-            L.descartadas = 0L
-            L.resumen = System.currentTimeMillis()
+            L.sesiones = new java.util.concurrent.atomic.AtomicLong()
+            L.escrito = new java.util.concurrent.atomic.AtomicLong()
+            L.resumen = new java.util.concurrent.atomic.AtomicLong(ahora)
+            L.maximo = new java.util.concurrent.atomic.AtomicLong()
             props.put(clave, L)
         }
     }
 }
-double llegada = -1d
-long espera = ESPERA_MAX
-synchronized (L) {
-    Random r = (Random) L.rng
-    if ((long) L.version != (long) C.version || (double) L.tasa != tasa) {
-        L.version = C.version
-        L.tasa = tasa
-        L.siguiente = tasa > 0d ? ahora + (-Math.log(1d - r.nextDouble()) / tasa) * 1000d : -1d
-    }
-    double x = (double) L.siguiente
-    if (x >= 0d && x < ahora - RESINCRONIZAR) {
-        // Todos los hilos estaban ocupados demasiado tiempo: el generador no da abasto a esta tasa. Las llegadas de
-        // ese retraso se descartan (y se cuentan) en vez de mandarlas todas de golpe.
-        L.descartadas = (long) L.descartadas + Math.round((ahora - x) / 1000d * tasa)
-        x = (double) ahora
-    }
-    if (x >= 0d && x - ahora <= ESPERA_MAX) {
-        llegada = x
-        L.siguiente = x + (-Math.log(1d - r.nextDouble()) / tasa) * 1000d
-        L.empezadas = (long) L.empezadas + 1L
-        if (ahora - x > 1000d) {
-            L.tarde = (long) L.tarde + 1L
+((java.util.concurrent.atomic.AtomicLong) L.maximo).accumulateAndGet(dentro, { x, y -> Math.max(x, y) })
+long escrito = ((java.util.concurrent.atomic.AtomicLong) L.escrito).get()
+if (ahora - escrito >= REFRESCO && ((java.util.concurrent.atomic.AtomicLong) L.escrito).compareAndSet(escrito, ahora)) {
+    File f = new File(props.getProperty('live_users_file', 'FICHERO_USUARIOS'))
+    if (f.getParentFile() != null && f.getParentFile().isDirectory()) {
+        try {
+            File tmp = new File(f.getPath() + '.tmp')
+            tmp.text = String.valueOf(dentro) + System.lineSeparator()
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } catch (Exception e) {
+            log.debug('MORFEO: no se pudo escribir ' + f + ': ' + e)
         }
-    } else if (x >= 0d) {
-        espera = (long) Math.max(1d, Math.min((double) ESPERA_MAX, x - ahora))
-    }
-    if (ahora - (long) L.resumen >= RESUMEN) {
-        // Cada 30 s, no solo al final: una prueba de estrés acaba con Stop y su tearDown puede no llegar a ejecutarse.
-        L.resumen = ahora
-        log.info(String.format(Locale.ROOT,
-            'MORFEO: en vivo: %d llegadas empezadas, %d con más de 1 s de retraso, %d descartadas por falta de hilos libres (tasa %.2f/s)',
-            (long) L.empezadas, (long) L.tarde, (long) L.descartadas, tasa))
     }
 }
-if (llegada < 0d) {
-    vars.put('morfeo_seguir', 'false')
-    return espera
+long resumen = ((java.util.concurrent.atomic.AtomicLong) L.resumen).get()
+if (ahora - resumen >= RESUMEN && ((java.util.concurrent.atomic.AtomicLong) L.resumen).compareAndSet(resumen, ahora)) {
+    // Cada 30 s, no solo al final: una prueba de estrés acaba con Stop y su tearDown puede no llegar a ejecutarse.
+    log.info(String.format(Locale.ROOT, 'MORFEO: en vivo: %d usuarios dentro de %d hilos, %d sesiones empezadas',
+        dentro, hilos, ((java.util.concurrent.atomic.AtomicLong) L.sesiones).get()))
 }
 
-// ¿Sesión o usuario dedicado? Cada tipo con la probabilidad de su parte de la tasa.
+// ¿Qué es este usuario ahora? -1 de sesión, i dedicado del endpoint i, -2 fuera.
+int rol = -2
+if (u < G) {
+    rol = -1
+} else {
+    for (int i = 0; i < D.size(); i++) {
+        if (u < hasta[i]) {
+            rol = i
+            break
+        }
+    }
+}
+String antes = vars.get('morfeo_rol')
+vars.put('morfeo_rol', String.valueOf(rol))
+vars.put('morfeo_u', String.valueOf(u))
+if (rol == -2) {
+    vars.put('morfeo_seguir', 'false')
+    return ESPERA_MAX
+}
+
 vars.put('morfeo_anterior', '-1')
 vars.put('morfeo_paso', '0')
 vars.put('morfeo_seguir', 'true')
 vars.put('morfeo_saldo', '')
-double u = rng.nextDouble() * total
-int elegido = -1
-if (u >= rs) {
-    double acum = rs
-    for (int i = 0; i < D.size(); i++) {
-        acum += rd[i]
-        if (u < acum) {
-            elegido = i
-            break
-        }
-    }
-    if (elegido < 0) {
-        elegido = D.size() - 1
-    }
-}
-if (elegido < 0) {
-    // Sesión: una de las cuentas activas del pool (clientes × global) y el primer estado de la cadena.
-    long activos = Math.min((long) (int) V.pool, Math.max(1L, (long) Math.ceil(((double) V.clientes) * ((double) C.global))))
-    int n = 1 + rng.nextInt((int) activos)
+((java.util.concurrent.atomic.AtomicLong) L.sesiones).incrementAndGet()
+if (rol == -1) {
+    // Sesión: cada sesión de este usuario es la de un cliente distinto, con la siguiente cuenta del pool.
+    long k = Long.parseLong(vars.get('morfeo_sesiones') ?: '0')
+    vars.put('morfeo_sesiones', String.valueOf(k + 1))
+    long pool = (long) (int) V.pool
+    long n = 1L + Math.floorMod(u + k * Math.max(1L, G), pool)
     vars.put('morfeo_usuario', vars.get('morfeo_prefijo_pool') + '_p' + String.format((String) M.formatoPool, n))
     vars.put('morfeo_estado', String.valueOf(sortear((List) M.inicio, rng)))
     vars.put('morfeo_fijo', '-1')
     vars.put('morfeo_pasos_fijos', '0')
 } else {
-    Map d = (Map) D[elegido]
+    Map d = (Map) D[rol]
     int ricos = (int) V.ricos
     if (ricos > 0) {
         int n = 1 + rng.nextInt(ricos)
@@ -258,23 +248,36 @@ if (elegido < 0) {
     vars.put('morfeo_fijo', String.valueOf(d.estado))
     vars.put('morfeo_pasos_fijos', String.valueOf(d.pasos))
 }
-return Math.max(0L, Math.round(llegada - ahora))
+// Un usuario que acaba de entrar (o de cambiar de tipo) empieza en algún momento de los próximos segundos: los que
+// entran a la vez no llegan todos en el mismo milisegundo.
+return antes == String.valueOf(rol) ? 0L : (long) rng.nextInt(ENTRADA)
 """
 )
 
-GROOVY_LIVE_SUMMARY = """\
-// Resumen del modo en vivo de este generador, en jmeter.log y en la consola: sesiones y usuarios dedicados que
-// empezaron, los que empezaron con más de 1 s de retraso y las llegadas descartadas porque todos los hilos estaban
-// ocupados (el límite del generador, no del servidor).
+
+# La espera entre peticiones del modo en vivo: la de los logs, pero dormida a trozos de medio segundo; si el panel
+# cambia lo que es este usuario, deja de esperar (y la petición que sigue es la última de su sesión).
+GROOVY_LIVE_THINK = """long espera = ({
+{think}
+})()
+long fin = System.currentTimeMillis() + espera
+while (true) {
+    long falta = fin - System.currentTimeMillis()
+    if (falta <= 0L || rolCambiado(props, vars)) {
+        break
+    }
+    Thread.sleep(Math.min(falta, 500L))
+}
+return 0L
+"""
+
+GROOVY_LIVE_SUMMARY = """// Resumen del modo en vivo de este generador, en jmeter.log y en la consola: cuántos usuarios llegó a tener dentro a
+// la vez y cuántas sesiones empezaron.
 String clave = 'morfeo.vivo.' + org.apache.jmeter.threads.JMeterContextService.getTestStartTime()
 Map L = (Map) props.get(clave)
 if (L != null) {
-    String linea
-    synchronized (L) {
-        linea = String.format(Locale.ROOT,
-            'MORFEO: en vivo: %d llegadas empezadas, %d con más de 1 s de retraso, %d descartadas por falta de hilos libres',
-            (long) L.empezadas, (long) L.tarde, (long) L.descartadas)
-    }
+    String linea = String.format(Locale.ROOT, 'MORFEO: en vivo: hasta %d usuarios dentro a la vez, %d sesiones empezadas',
+        ((java.util.concurrent.atomic.AtomicLong) L.maximo).get(), ((java.util.concurrent.atomic.AtomicLong) L.sesiones).get())
     log.info(linea)
     OUT.println(linea)
     props.remove(clave)
@@ -308,6 +311,31 @@ if (fijo >= 0) {
     } else {
         vars.put('morfeo_estado', String.valueOf(siguiente))
     }
+}
+// Si el panel ha cambiado lo que es este usuario (sale, o pasa a otro endpoint: el botón Focus), corta la sesión ya.
+if (rolCambiado(props, vars)) {
+    vars.put('morfeo_seguir', 'false')
+}
+""" + """
+// ¿Ha cambiado el panel lo que es este usuario? -1 de sesión, i dedicado del endpoint i, -2 fuera.
+boolean rolCambiado(def props, def vars) {
+    Map C = (Map) props.get('morfeo.control')
+    String antes = vars.get('morfeo_rol')
+    String su = vars.get('morfeo_u')
+    if (C == null || antes == null || su == null) {
+        return false
+    }
+    long u = Long.parseLong(su)
+    long hasta = (long) Math.floor((double) C.global)
+    double[] ep = (double[]) C.ep
+    int rol = u < hasta ? -1 : -2
+    for (int i = 0; rol == -2 && i < ep.length; i++) {
+        hasta += (long) Math.floor(ep[i])
+        if (u < hasta) {
+            rol = i
+        }
+    }
+    return String.valueOf(rol) != antes
 }
 """
 
@@ -391,6 +419,7 @@ def live_section(
     for i, (s, share) in enumerate(zip(states, shares)):
         rps = sessions_s * mean_requests * share / total_share
         think_s = (_num((think.get(s) or {}).get("mean")) or 0.0) / 1000.0
+        cycle_s = steps * think_s   # una petición cada espera: lo que tarda un usuario dedicado en hacer `steps`
         dedicated.append({
             "estado": i,
             "nombre": s,
@@ -398,6 +427,9 @@ def live_section(
             "sesiones_s": round(rps / steps, 9),
             "pasos": steps,
             "sesion_s": round((steps - 1) * think_s, 3),
+            # peticiones por segundo de un usuario dedicado (sin contar lo que tarda la respuesta); None si no hay
+            # espera en los logs: entonces va tan rápido como responda el servidor
+            "rps_usuario": round(steps / cycle_s, 6) if cycle_s > 0 else None,
         })
     tz = str((profile.get("hourly_curve") or {}).get("timezone") or (profile.get("input") or {}).get("timezone") or "UTC")
     measured = clients_per_hour(requests_csv, chosen, tz) if requests_csv else None
@@ -411,6 +443,8 @@ def live_section(
         "rps_x1": round(sessions_s * mean_requests, 9),
         "peticiones_sesion": round(mean_requests, 4),
         "sesion_s": round(session_s, 3),
+        # usuarios a la vez con el tráfico normal (ley de Little: sesiones por segundo × lo que dura una sesión)
+        "usuarios_x1": round(sessions_s * session_s, 6),
         "clientes": clients,
         "clientes_de": "requests.csv" if measured else "sesiones por hora",
         "pool": pool,

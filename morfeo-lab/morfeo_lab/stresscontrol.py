@@ -1,11 +1,11 @@
 """Stress tests regulated live (`morfeo-lab stress`): the control panel and what the lab prepares for it.
 
   * `morfeo-lab up` deploys the panel inside the cluster (deploy/stresscontrol/stresscontrol.py, on
-    http://localhost:<cluster.ports.control>); the generators read the multipliers from it;
+    http://localhost:<cluster.ports.control>); the generators read from it the users at once;
   * a stress plan is a plan of `morfeo jmeter --mode live`: it carries the normal traffic of the logs (x1), its
     endpoints and the accounts it needs (`vivo` in the model of the plan);
   * before the test the lab adds those accounts to the database with the `stress_seed_sql` of the application, and
-    tells the panel which test is running and with which multipliers it starts.
+    tells the panel which test is running and with how many users it starts.
 
 Nothing here knows the application: the endpoints, the normal traffic and the number of accounts come from the plan,
 that is from the logs, and the SQL that creates accounts from the application file.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -21,6 +22,7 @@ from pathlib import Path
 from .errors import LabError
 from .kube import Kube, render
 from .paths import DEPLOY
+from .units import parse_memory
 
 SCRIPT = DEPLOY / "stresscontrol" / "stresscontrol.py"
 NODE_PORT = 30073
@@ -33,7 +35,7 @@ def panel_url(lab: dict) -> str:
 
 
 def control_url(lab: dict) -> str:
-    """Where the generators read the multipliers, inside the cluster."""
+    """Where the generators read the users at once, inside the cluster."""
     return f"http://stress-control.{lab['namespaces']['monitoring']}.svc.cluster.local:8080"
 
 
@@ -168,21 +170,43 @@ def outcome_reason(auto: dict) -> str:
     """The sentence of the stop request: why the automatic staircase stopped the test."""
     d = auto.get("detail") or {}
     if auto["outcome"] == "break":
-        return (f"Breaking point at x{auto['level']:g} of the normal traffic: {break_cause(d)}"
-                + (f"; last healthy step x{d['last_healthy_level']:g}" if d.get("last_healthy_level") is not None else ""))
-    return (f"The generators are the limit: the server was healthy at x{auto['level']:g}, and the next step "
-            f"(x{d.get('next_level', 0):g}) needs {d.get('users_needed') or 0:.0f} users at once for "
-            f"{d.get('threads') or 0} threads (use more --generators)")
+        return (f"Breaking point with {auto['level']:,.0f} users at once: {break_cause(d)}"
+                + (f"; last healthy step {d['last_healthy_level']:,.0f} users"
+                   if d.get("last_healthy_level") is not None else ""))
+    return (f"The generators are the limit: the server was healthy with {auto['level']:,.0f} users, and the next step "
+            f"needs {d.get('users_needed') or 0:,.0f} users at once; the generators can have {d.get('threads') or 0:,} "
+            "(use more --generators)")
+
+
+# Memory of one JMeter user (thread) of a live plan, and of the JVM itself: measured on 12 Nov 2026, 2,350 users of a
+# generator used 1.88 GiB. A generator gets as many users as fit in MEMORY_SHARE of its memory.
+USER_MEMORY = 0.8 * 2**20
+JVM_MEMORY = 300 * 2**20
+MEMORY_SHARE = 0.85
+MIN_LIVE_THREADS, MAX_LIVE_THREADS = 50, 20_000
+
+
+def live_threads(lab: dict, generators: int, max_users: int | None = None) -> int:
+    """The threads of each generator for a live plan: one per user, as many as fit in its memory; with `max_users`,
+    no more than those users shared by the generators."""
+    room = parse_memory(lab["generators"]["memory"]) * MEMORY_SHARE - JVM_MEMORY
+    fit = int(max(MIN_LIVE_THREADS, min(MAX_LIVE_THREADS, room // USER_MEMORY)))
+    if max_users:
+        fit = min(fit, max(1, math.ceil(max_users / max(1, generators))))
+    return fit
+
+
+def users_x1(vivo: dict) -> float:
+    """Users at once with the normal traffic of the logs (Little's law), from the plan or from its sessions."""
+    if vivo.get("usuarios_x1") is not None:
+        return float(vivo["usuarios_x1"])
+    return float(vivo.get("sesiones_s", 0.0)) * float(vivo.get("sesion_s", 0.0))
 
 
 def break_cause(d: dict) -> str:
     """What the server did at its breaking point, from the detail of the staircase."""
     if d.get("cause") == "no_answers":
         return f"no answers for 10 s while {d.get('users') or 0:,.0f} users waited"
-    if d.get("cause") == "slow":
-        return (f"it is slowing down: {d.get('mean_ms') or 0:.0f} ms per answer against "
-                f"{d.get('base_latency_ms') or 0:.0f} ms at the start, so the next step would need "
-                f"{d.get('users_needed') or 0:,.0f} users at once")
     p95 = f", p95 {d['p95_ms']:.0f} ms" if d.get("p95_ms") is not None else ""
     fail = f"{d['fail_pct']:.2f} % server errors" if d.get("fail_pct") is not None else "no data"
     return fail + p95
@@ -190,8 +214,8 @@ def break_cause(d: dict) -> str:
 
 class Keeper:
     """Keeps the panel configured while a test runs. A panel that comes back empty (a new pod: the eviction of its
-    node, `up` run again) is configured again with the last multipliers and the whole history the lab saw. The
-    generators keep the last multipliers meanwhile, so the load does not stop."""
+    node, `up` run again) is configured again with the last users and the whole history the lab saw. The
+    generators keep the last users meanwhile, so the load does not stop."""
     EVERY_S = 3
     CHANGES_EVERY = 4   # the whole history of the sliders, every 4 looks (it only matters to restore a panel)
 
@@ -225,7 +249,7 @@ class Keeper:
                 got = status(self.lab, self.kube, "/api/changes")
                 changes = got if isinstance(got, list) else changes
             self.looks += 1
-            # the status lists the endpoints as rows of the panel, each with its multiplier
+            # the status lists the endpoints as rows of the panel, each with its users
             self.seen = (st["global"], {int(r["index"]): r["multiplier"] for r in st["endpoints"] if r.get("multiplier")},
                          changes, st.get("auto"))
             auto = st.get("auto") or {}

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.6.0
+
+### Stress tests in users at once
+
+- **The load of `stress` is users at once**, not a multiplier of the traffic. Every thread of a live plan
+  (`morfeo jmeter --mode live`) is one user with a fixed number: it is inside when its number is below what the panel
+  asks for, and then it is a client with its own account that runs sessions one after another, with the think times of
+  the logs; otherwise it waits outside without sending anything. Users that come in arrive within 3 s, not all in the
+  same millisecond; users that leave finish their session first. Before, a fixed pool of threads started sessions
+  more or less often, so Grafana always showed the same users.
+- **Virtual users in Grafana** are the users inside: the plan writes them every 2 s and the exporter of the generator
+  publishes them as `morfeo_active_threads`.
+- **The panel**: the global slider is the users that follow the sessions of the logs (with how many times the normal
+  traffic that is), each endpoint has its dedicated users, and a **Focus** button leaves one endpoint alone. The
+  sliders go up to the users the generators can have at once (their threads) instead of growing by themselves; a
+  bigger number can still be typed, with a warning.
+- **The threads of each generator** come from its memory (about 0.8 MB per user, measured), so the most users at once
+  grows with `resources --gen-memory` and with `--generators`. `stress --max-users N` sets a lower top.
+- **The automatic staircase climbs in users**: `--start` and `--step` are users (100 and 100 by default). A next step
+  with more users than the generators can have stops it before (the generator limit); the "slowing down" cause of the
+  old model is gone, because users no longer depend on the answer time. `breaking-point.html` says with how many users
+  the server broke.
+- **Starting point**: without `--auto`, `stress` starts with the users of the normal traffic of the logs (at least 1).
+
 ## 1.5.3
 
 - **`resources` counts the CPU kind already uses on each node.** The network pod kindnet requests 100m on every
