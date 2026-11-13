@@ -34,6 +34,9 @@ GIB = 2**30
 LAB_SERVICES_MEMORY = {"monitoring": (1024 + 512) * 2**20, "always": (96 + 96 + 128 + 32 + 64) * 2**20}
 # kind nodes and the Kubernetes system pods (API server, etcd, kubelets, CoreDNS...), measured on a lab with 3 nodes
 KUBERNETES_MEMORY = 1.5 * GIB
+# CPU that every kind node already gives away before the lab asks for any: the network pod kindnet requests 100m on
+# each node (kube-proxy requests none). With 8 CPUs, eight generators of 1 CPU ask for 8.1 and one stays Pending.
+NODE_RESERVED_CPU = 0.1
 
 FLAGS = {  # option -> (part of resources.yaml, key)
     "app_cpu": ("app", "cpu"), "app_memory": ("app", "memory"),
@@ -172,14 +175,16 @@ def capacity(lab: dict, t, docker_bytes: int | None, docker_cpus: int | None) ->
             notes.append(f"Memory: Docker has {num(docker_bytes / GIB, 1)} GB; with everything at its limit there is "
                          f"room for {fit} generator{'s' if fit != 1 else ''} at once (--generators of run and stress)")
     if docker_cpus:
-        # each kind node offers every CPU of Docker: a pod that asks for more than that never starts (Pending)
-        if app_cpu > docker_cpus:
+        # each kind node offers every CPU of Docker, minus what kindnet already requests on it: a pod that asks for
+        # more than what is left never starts (Pending)
+        free = docker_cpus - NODE_RESERVED_CPU
+        if app_cpu > free + 1e-9:
             notes.append(f"! The application and its database ask for {num(app_cpu, 1)} CPUs and Docker has "
-                         f"{docker_cpus}: they would stay Pending")
-        if gen_cpu > docker_cpus:
-            notes.append(f"! A generator asks for {num(gen_cpu, 1)} CPUs and Docker has {docker_cpus}: it would "
-                         "stay Pending")
-        per_node = int(docker_cpus // gen_cpu) if gen_cpu else 0
+                         f"{docker_cpus} ({num(free, 1)} free on a node): they would stay Pending")
+        if gen_cpu > free + 1e-9:
+            notes.append(f"! A generator asks for {num(gen_cpu, 1)} CPUs and Docker has {docker_cpus} "
+                         f"({num(free, 1)} free on a node): it would stay Pending")
+        per_node = int(free / gen_cpu + 1e-9) if gen_cpu else 0   # the epsilon: 7.2 / 0.9 is 7.999... in floats
         nodes = lab["cluster"]["nodes"]["generators"] if lab["cluster"]["pools"] else 1
         if per_node >= 1:
             notes.append(f"CPU: Docker has {docker_cpus} CPUs; {per_node * nodes} generator"
