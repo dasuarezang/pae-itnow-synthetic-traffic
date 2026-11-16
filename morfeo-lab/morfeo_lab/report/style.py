@@ -44,7 +44,7 @@ header.top{display:flex;gap:16px;align-items:flex-start;justify-content:space-be
 header.top .title{min-width:0;flex:1}
 .brand{display:flex;align-items:center;gap:8px;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;
   color:var(--muted);margin-bottom:8px;font-weight:600}
-.brand .logo{width:14px;height:14px;border-radius:4px;background:linear-gradient(135deg,var(--s1),var(--s7))}
+.brand .logo{width:28px;height:28px;flex:none;display:block}
 .meta{display:flex;gap:6px 16px;flex-wrap:wrap;color:var(--ink-2);font-size:13px;margin-top:8px}
 .meta b{color:var(--ink);font-weight:600}
 button.theme{flex:none;border:1px solid var(--ring);background:var(--surface);color:var(--ink-2);border-radius:8px;
