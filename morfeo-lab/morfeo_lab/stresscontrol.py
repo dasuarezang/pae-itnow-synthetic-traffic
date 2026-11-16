@@ -19,6 +19,7 @@ import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import brand
 from .errors import LabError
 from .kube import Kube, render
 from .paths import DEPLOY
@@ -44,10 +45,10 @@ def manifests(lab: dict, kube: Kube, image: str) -> tuple[str, str]:
     ns = lab["namespaces"]
     config_map = json.dumps({"apiVersion": "v1", "kind": "ConfigMap",
                              "metadata": {"name": "stress-control-script", "namespace": ns["monitoring"]},
-                             "data": {"stresscontrol.py": script}})
+                             "data": {"stresscontrol.py": script, "logo.svg": brand.logo_svg()}})
     prometheus = f"http://prometheus.{ns['monitoring']}.svc.cluster.local:9090" if lab["monitoring"]["enabled"] else ""
     rest = render("k8s/stresscontrol.yaml.j2", ns=ns, image=image, node_selector=kube.node_selector("system"),
-                  prometheus_url=prometheus, script_hash=hashlib.sha256(script.encode()).hexdigest()[:12])
+                  prometheus_url=prometheus, script_hash=hashlib.sha256((script + brand.logo_svg()).encode()).hexdigest()[:12])
     return config_map, rest
 
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.1
+
+- **The MORFEO logo** (`deploy/brand/logo.svg`, the project logo redrawn as a vector) on the pages of the lab: the
+  row of buttons of both Grafana dashboards, the header of the stress control panel, and the header and the browser
+  icon of the results of a run, the history, the comparisons and `breaking-point.html`. It goes inside each page as a
+  data URI (`morfeo_lab/brand.py`), so nothing is loaded from the internet and the pages keep it when copied
+  elsewhere; `up` mounts it next to the script of the panel. While no test runs, the panel dims everything but its
+  header.
+
 ## 1.6.0
 
 ### Stress tests in users at once
