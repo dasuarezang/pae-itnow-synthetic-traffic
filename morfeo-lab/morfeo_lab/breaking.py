@@ -16,6 +16,7 @@ import html
 import json
 from pathlib import Path
 
+from . import brand
 from .console import warn
 from .stresscontrol import break_cause
 
@@ -248,6 +249,7 @@ def page(report: dict) -> str:
             + f" for 10 s. Staircase: from {c['start']:,.0f} users, +{c['step']:,.0f} every {c['hold_s']:g} s.</p>")
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Breaking point · {html.escape(str(report.get('scenario')))}</title>
+{brand.favicon()}
 <style>
 :root{{--bg:#f6f7f9;--ink:#1b2230;--muted:#5b6577;--rule:#dfe3ea;--sheet:#fff;--bad:#c62828;--accent:#1f63c4}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#12161e;--ink:#e4e8ef;--muted:#9aa4b5;--rule:#2a3242;--sheet:#171c26;
@@ -262,9 +264,10 @@ border-bottom:1px solid var(--rule)}}th{{font-size:12px;color:var(--muted)}}tr.h
 tr.hit:first-of-type td{{color:var(--bad)}}td.over{{color:var(--bad);font-weight:600}}
 .sub{{display:block;font-size:11px;font-weight:400;color:var(--muted)}}td.name{{font-family:ui-monospace,Consolas,monospace;
 font-size:13px;white-space:nowrap}}.tag{{font-size:11px;color:var(--muted);border:1px solid var(--rule);border-radius:4px;
-padding:0 4px}}
+padding:0 4px}}.head{{display:flex;align-items:center;gap:12px;margin:0 0 4px}}.head h1{{margin:0}}
+.head img{{flex:none;display:block}}
 </style><main>
-<h1>Breaking point</h1>
+<div class="head">{brand.logo_img(40)}<h1>Breaking point</h1></div>
 <p class="muted">Run {html.escape(str(report.get('run')))} · {html.escape(str(report.get('scenario')))} ·
 x1 = {_fmt((report.get('x1') or {}).get('rps'), 4)} req/s, the normal traffic of the logs</p>
 <p class="verdict">{html.escape(verdict(report))}</p>

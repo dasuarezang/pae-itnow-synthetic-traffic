@@ -15,6 +15,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from .. import brand
 from ..analysis.welch import welch
 from ..scenario import load_text
 from ..units import fmt_clock, slug
@@ -41,6 +42,7 @@ def _page(title: str, body: str) -> str:
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{E(title)}</title>
+{brand.favicon()}
 <style>{CSS}</style></head>
 <body><main>{body}
 <footer>MORFEO lab · generated {datetime.now().strftime('%Y-%m-%d %H:%M')}</footer>
@@ -49,7 +51,7 @@ def _page(title: str, body: str) -> str:
 
 def _header(kind: str, title: str, meta: list[str], extra: str = "") -> str:
     m = "".join(f"<span>{x}</span>" for x in meta if x)
-    return (f'<header class="top"><div class="title"><div class="brand"><span class="logo"></span>MORFEO · {E(kind)}'
+    return (f'<header class="top"><div class="title"><div class="brand">{brand.logo_img(28, "logo")}MORFEO · {E(kind)}'
             f'</div><h1>{E(title)}</h1><div class="meta">{m}</div>{extra}</div>{THEME_BUTTON}</header>')
 
 

@@ -43,6 +43,7 @@ Moving a slider hands the load over to the person.
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -57,6 +58,15 @@ MAX_USERS = 10_000_000
 BREAK_FOR_S = 10          # the server must fail for this long in a row
 WINDOW = "15s"            # what the autopilot looks at
 FAILURES = 'result=~"server_5xx|network|assertion"'
+
+
+def logo_uri() -> str:
+    """The MORFEO logo (deploy/brand/logo.svg), which `morfeo-lab up` mounts next to this script; "" without it."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.svg"), "rb") as fh:
+            return "data:image/svg+xml;base64," + base64.b64encode(fh.read().strip()).decode("ascii")
+    except OSError:
+        return ""
 
 
 class Control:
@@ -544,6 +554,7 @@ def _esc(v) -> str:
 # ---------------------------------------------------------------------------------------------- the page
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Stress control</title>
+__ICON__
 <style>
 :root{--bg:#111418;--panel:#181c22;--ink:#e6e9ee;--muted:#98a1ae;--rule:#2a303a;--accent:#4aa3ff;--ok:#56c26a;
 --warn:#f2b53a;--bad:#ff5a4f;color-scheme:dark}
@@ -568,7 +579,7 @@ th{color:var(--muted);font-weight:600;font-size:12px}td.name{font-family:ui-mono
 td .ctl{grid-template-columns:minmax(160px,1fr) 96px}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.muted{color:var(--muted)}
 .note{border-left:3px solid var(--warn);padding:6px 10px;margin:8px 0;background:#201a0c;border-radius:0 6px 6px 0}
-.off{opacity:.5}
+.off>*:not(.head){opacity:.5}
 .auto{border-color:var(--accent)}.auto .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:6px 0}
 .auto label{color:var(--muted);font-size:12px}.auto input[type=number]{width:90px}
 button{font:inherit;background:#0c0f13;color:var(--ink);border:1px solid var(--rule);border-radius:6px;padding:6px 12px;
@@ -578,8 +589,9 @@ cursor:pointer}button:hover,button:focus-visible{border-color:var(--accent);outl
 .banner.break{background:#3a1210;border:1px solid var(--bad)}.banner.gen{background:#201a0c;border:1px solid var(--warn)}
 .banner.man{background:#0f1c2e;border:1px solid var(--accent)}
 td.focus button{padding:4px 10px;font-size:12px}td.focus button.on{border-color:var(--accent);color:var(--accent)}
+.head{display:flex;align-items:center;gap:10px;margin:0 0 2px}.head h1{margin:0}.head img{flex:none;display:block}
 </style>
-<h1>Stress control</h1>
+<div class="head">__LOGO__<h1>Stress control</h1></div>
 <p class="sub" id="sub">Waiting for the lab…</p>
 <div class="bar" id="tiles"></div>
 <div id="notes"></div>
@@ -714,6 +726,14 @@ scale();poll();
 </script></html>"""
 
 
+def page() -> str:
+    """The panel, with the MORFEO logo when the lab mounted it next to this script."""
+    uri = logo_uri()
+    icon = f'<link rel="icon" type="image/svg+xml" href="{uri}">' if uri else ""
+    logo = f'<img src="{uri}" width="32" height="32" alt="MORFEO">' if uri else ""
+    return PAGE.replace("__ICON__", icon, 1).replace("__LOGO__", logo, 1)
+
+
 class Handler(BaseHTTPRequestHandler):
     control: Control
 
@@ -754,7 +774,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/metrics":
             self._send(200, self.control.metrics().encode(), "text/plain; version=0.0.4")
         elif path in ("/", "/stress"):
-            self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+            self._send(200, page().encode(), "text/html; charset=utf-8")
         else:
             self._send(404, b"not found", "text/plain")
 

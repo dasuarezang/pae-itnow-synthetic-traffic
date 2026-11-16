@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 
+from . import brand
 from .units import parse_cpu, parse_memory
 
 DS = {"type": "prometheus", "uid": "morfeo-prom"}
@@ -234,7 +235,7 @@ STRESS_COLOR = "#2f7fe0"
 
 
 def controls_panel(stop_url: str, kill_url: str, stress_url: str = "http://localhost:7073/"):
-    """The buttons of a running test, side by side and impossible to confuse:
+    """The MORFEO logo and the buttons of a running test, side by side and impossible to confuse:
       * Stress control (blue): the control panel of a `morfeo-lab stress` test, with sliders that set the load;
       * Stop the test (amber): the stop page `morfeo-lab run` serves; requests in progress finish and the results are
         kept;
@@ -246,6 +247,9 @@ def controls_panel(stop_url: str, kill_url: str, stress_url: str = "http://local
     note = "margin-top:6px;font-size:12px;line-height:1.4"
     content = (
         '<table style="width:100%;border-collapse:separate;border-spacing:10px 0"><tr>'
+        '<td style="width:1%;vertical-align:middle;text-align:center;padding:0 4px">'
+        f'{brand.logo_img(64)}<div style="font-size:11px;font-weight:700;letter-spacing:.12em;margin-top:2px">'
+        'MORFEO</div></td>'
         f'<td style="{cell};border:2px solid {STRESS_COLOR}">'
         f'<a href="{stress_url}" target="_blank" rel="noopener" style="{button};background:{STRESS_COLOR};'
         'color:#fff;font-weight:600">&#9881;&nbsp; Stress control</a>'
