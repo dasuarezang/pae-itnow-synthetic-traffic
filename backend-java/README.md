@@ -110,7 +110,7 @@ latencia sube y, si la espera supera `DB_TIMEOUT_MS`, la petición responde 503.
 
 | Qué medir | Dónde |
 |-----------|-------|
-| Espera en la cola web | tiempo visto por el cliente − `TIEMPO_MS` del log (el log no incluye esa espera) |
+| Espera en la cola web | tiempo visto por el cliente − `latency_ms` del log (el log no incluye esa espera) |
 | Hilos de Tomcat ocupados | `GET /actuator/metrics/tomcat.threads.busy` |
 | Peticiones esperando conexión | `GET /actuator/metrics/hikaricp.connections.pending` |
 | Conexiones en uso / tiempo para obtenerla / timeouts | `hikaricp.connections.active`, `hikaricp.connections.acquire`, `hikaricp.connections.timeout` |
@@ -167,28 +167,26 @@ cambian, hay que avisar al bloque de Python.
 
 ## Log de tráfico
 
-Cada petición HTTP, exitosa o fallida, añade una línea al fichero `TRAFFIC_LOG`:
+Cada petición HTTP, exitosa o fallida, añade una línea al fichero `TRAFFIC_LOG`
+(`trafico.json`, formato JSON Lines: un objeto JSON por línea, con las claves siempre en este orden):
 
 ```
-TIMESTAMP_ISO8601 | METODO_HTTP | ENDPOINT | STATUS_CODE | TIEMPO_MS | ID_CLIENTE | ID_SESION
-```
-
-```
-2026-10-01T09:25:34.548091Z | POST | /api/retirada | 400 | 0.734 | user_002 | 4ce89f0ec4024fdb9d390429d50db6a6
+{"ts_end":"2026-10-01T09:25:34.548091Z","method":"POST","path":"/api/retirada","status":400,"latency_ms":0.734,"client_id":"user_002","session_id":"4ce89f0ec4024fdb9d390429d50db6a6"}
 ```
 
 Reglas que no se deben romper sin avisar al `log_analyzer`:
 
-- Siempre 7 campos separados por `|`. Si el endpoint o los ids traen `|`,
-  saltos de línea u otros caracteres de control, se sustituyen por `_`.
-- `TIMESTAMP_ISO8601` es el **fin** de la petición, en UTC, con microsegundos.
-- `TIEMPO_MS` lleva tres decimales y punto decimal. Mide desde que la petición
+- Siempre estas 7 claves. Los textos van escapados como JSON, así que un `id` con comillas, `|` o saltos de
+  línea no puede partir una línea ni fabricar otra.
+- `ts_end` es el **fin** de la petición, en UTC, con microsegundos.
+- `latency_ms` lleva tres decimales y punto decimal. Mide desde que la petición
   entra en la aplicación hasta que sale: no incluye la espera en la cola de Tomcat.
-- `ID_CLIENTE` sale de `{id}` en la ruta o del campo `id` del cuerpo; `UNKNOWN`
+- `client_id` sale de `{id}` en la ruta o del campo `id` del cuerpo; `UNKNOWN`
   si no hay (por ejemplo, rutas inexistentes).
 - Fichero en UTF-8.
 
-MORFEO lo lee directamente (formato `pipe`, que acepta 6 y 7 columnas):
+El formato completo está en [`morfeo-python/docs/contracts.md`](../morfeo-python/docs/contracts.md#1b-traficojson-backend-entrada-de-log_analyzer).
+MORFEO lo lee directamente (también sabe leer el formato anterior de líneas separadas por `|`, `trafico.log`):
 
 ```bash
 morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.json --out-dir build
@@ -196,51 +194,18 @@ morfeo generate --jar backend-java/target/bank-api-stress.jar --logs trafico.jso
 
 Para generar tráfico real contra la API, ver [`simulador-usuarios`](../simulador-usuarios/README.md).
 
-### Varias réplicas en Kubernetes: juntar los logs
+### Varias réplicas: un log por réplica
 
 Cada réplica escribe su propio `trafico.json` **en su disco local**: con varios
-pods no hay un solo fichero, hay uno por pod. El formato de línea no cambia,
-solo hace falta juntarlos antes de que `log_analyzer` (o lo que decida los
-parámetros de la prueba) los lea.
-
-Lo hacemos con un sidecar por pod (`log-shipper`, en `docker-compose.yml` y
-`scripts/ship-logs.sh`) que sube periódicamente una foto de `TRAFFIC_LOG` a
-MinIO/S3, a `trafico/<hostname>.log`. En Kubernetes el hostname del contenedor
-es el nombre del pod por defecto, así que cada réplica sube a su propia clave
-sin configurar nada aparte. Cada subida sobreescribe el mismo objeto: no
-acumula histórico, solo la última foto completa de esa réplica.
-
-Para construir el fichero agregado, `scripts/fetch-aggregated-log.sh` descarga
-todos los `trafico/*.log` del bucket y los concatena (las líneas no llevan
-cabecera ni dependen del orden, así que concatenar basta):
-
-```bash
-MINIO_ENDPOINT=http://localhost:9000 MINIO_BUCKET=trafico-logs \
-MINIO_ACCESS_KEY=morfeo MINIO_SECRET_KEY=morfeo-secreto \
-./scripts/fetch-aggregated-log.sh trafico-aggregated.log
-
-morfeo generate --jar target/bank-api-stress.jar --logs trafico-aggregated.log --out-dir build
-```
-
-En local (`docker compose up`) solo hay una réplica, pero el mecanismo es el
-mismo: `docker compose up -d` levanta MinIO (consola en
-`http://localhost:9001`, `morfeo`/`morfeo-secreto`), crea el bucket
-`trafico-logs` y el sidecar empieza a subir.
-
-En Kubernetes esto se traduce en:
-
-- El mismo sidecar (`ship-logs.sh`) como contenedor adicional en el pod de la
-  app, compartiendo el volumen donde está `TRAFFIC_LOG` (p. ej. un `emptyDir`
-  montado en ambos contenedores). No hace falta `ReadWriteMany` ni permisos de
-  `kubectl exec` entre pods.
-- MinIO como `Deployment` + `Service` dentro del propio clúster (o un S3 real
-  si el entorno final lo tiene).
-- El paso que decide los parámetros de la prueba corre
-  `fetch-aggregated-log.sh` antes de leer los logs, igual que en local.
+pods hay un fichero por pod. El formato de línea no cambia. En el lab de MORFEO
+(`morfeo-lab`) solo hay una instancia de la API y el lab recoge su log
+directamente al terminar cada prueba (`app/traffic.jsonl` en los resultados), así
+que no hace falta ningún paso para juntarlos. Si se despliegan varias réplicas, las
+líneas no llevan cabecera ni dependen del orden: concatenar los ficheros basta.
 
 ### Sesiones
 
-`ID_SESION` viene de la cookie `MORFEO_SID`. Si una petición no la trae (o trae
+`session_id` viene de la cookie `MORFEO_SID`. Si una petición no la trae (o trae
 un valor que no generó el servidor), empieza una sesión nueva. Cada respuesta
 renueva la cookie con `Max-Age = SESSION_TIMEOUT_MIN`, así que la sesión caduca
 tras ese tiempo sin peticiones.

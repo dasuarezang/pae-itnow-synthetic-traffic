@@ -32,8 +32,6 @@ que no hace falta (ni se debe) subir réplicas:
 
 - `targets/bank-api.yaml` tiene `replicas: 1` y `config/lab.yaml` tiene un solo
   nodo de aplicación. No los cambiéis para la demo.
-- La recolección de logs de **varias réplicas con MinIO** que hay en
-  `backend-java/docker-compose.yml` **no se usa** aquí.
 - El resto de contenedores (los nodos de kind, PostgreSQL, Prometheus, Grafana
   y JMeter) no son más servidores: son la base de datos de esa instancia, el
   generador de carga y las herramientas de medida. JMeter va en un nodo
@@ -122,7 +120,6 @@ un contenedor y el JAR se puede compilar con Docker (paso 3).
 Set-Location $HOME
 git clone https://github.com/dasuarezang/pae-itnow-synthetic-traffic.git
 Set-Location pae-itnow-synthetic-traffic
-git checkout CodigoLimpio
 $repo = (Get-Location).Path
 ```
 

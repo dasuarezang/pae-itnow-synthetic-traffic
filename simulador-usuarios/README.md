@@ -11,8 +11,8 @@ Java 21, sin dependencias: `java.net.http` e hilos virtuales (uno por sesión).
 ## Uso
 
 ```bash
-# 1. Compilar y arrancar la API
-cd backend-java && mvn clean package && java -jar target/bank-api-stress.jar
+# 1. Compilar y arrancar la API con su PostgreSQL (el log queda en backend-java/logs/trafico.json)
+cd backend-java && mvn clean package -DskipTests && docker compose up -d --build
 
 # 2. En otra terminal, compilar y lanzar el simulador
 cd simulador-usuarios && mvn clean package
@@ -65,13 +65,13 @@ java -jar target/simulador-usuarios.jar --duracion 3m --sesiones-hora 3000 --cur
 - **Errores realistas:** un 1 % de los envíos lleva un JSON roto (400) y un 2 %
   de las sesiones son bots que piden rutas inexistentes (404) sin cookie.
 - **Sesiones:** cada sesión guarda su cookie `MORFEO_SID`, así que en el log
-  todas sus peticiones comparten `ID_SESION`.
+  todas sus peticiones comparten `session_id`.
 
 ## Del log al modelo
 
 ```bash
 cd morfeo-python
-morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs ../backend-java/trafico.json \
+morfeo generate --jar ../backend-java/target/bank-api-stress.jar --logs ../backend-java/logs/trafico.json \
     --out-dir build --tz Europe/Madrid
 ```
 

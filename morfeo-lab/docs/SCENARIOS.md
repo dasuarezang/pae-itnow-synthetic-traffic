@@ -132,7 +132,7 @@ plan is valid and `1` otherwise.
 {
   "schema_version": 1,
   "producer": "morfeo-lab",
-  "lab_version": "1.0.0",
+  "lab_version": "1.6.1",
   "valid": true,
   "errors": [],
   "scenarios": [

@@ -3,7 +3,7 @@
 Guía paso a paso para usar MORFEO en Linux, sin Windows por medio: en un servidor o PC con Linux, o en la terminal de
 Ubuntu dentro de WSL. Es la versión Linux de dos guías de Windows:
 
-- el tutorial del [README](README.md#tutorial-comprobar-por-vuestra-cuenta-que-morfeo-funciona), que compila, pasa
+- el tutorial del [tutorial de Windows](docs/TUTORIAL-WINDOWS.md), que compila, pasa
   los tests y ejecuta un plan con JMeter contra la API;
 - [morfeo-lab/TUTORIAL.md](morfeo-lab/TUTORIAL.md), que monta el lab en Kubernetes y lanza la demo de 10 minutos.
 
@@ -98,7 +98,7 @@ cd -
 Las dos líneas `sha256sum` deben decir `OK`. En Ubuntu `~/.local/bin` ya está en el `PATH` si existía al iniciar
 sesión; si `kind version` no responde, cerrad y abrid la terminal.
 
-### 1.4. JMeter (solo para el tutorial del README)
+### 1.4. JMeter (solo para el tutorial de comprobación)
 
 El lab trae su propio JMeter dentro de un contenedor. Para ejecutar un plan a mano contra la API:
 
@@ -127,7 +127,7 @@ puede cambiar los finales de línea de los scripts.
 
 ## 3. Comprobación de extremo a extremo (sin Kubernetes)
 
-Lo mismo que los pasos 4 a 11 del tutorial del README.
+Lo mismo que los pasos 4 a 11 del [tutorial de Windows](docs/TUTORIAL-WINDOWS.md).
 
 ### 3.1. Tests y compilación de los módulos Java
 
@@ -160,13 +160,12 @@ definido `JMETER_HOME`, o el test obsoleto de `morfeo-parser.json`). Para que se
 
 ```bash
 cd "$repo/backend-java"
-docker compose up -d --build postgres app
+docker compose up -d --build
 curl -s localhost:7070/actuator/health          # {"status":"UP",...}
 docker compose exec -T postgres psql -U banco -d banco < db/reset.sql
 ```
 
-Se nombran solo `postgres` y `app`: el `docker-compose.yml` completo incluye MinIO, cuyas imágenes ya no se
-descargan. Si `curl` no responde, esperad medio minuto o mirad `docker compose logs app`.
+Si `curl` no responde, esperad medio minuto o mirad `docker compose logs app`.
 
 ### 3.4. Tráfico con el simulador
 
@@ -303,12 +302,13 @@ El 3 Nov 2026, en Ubuntu 24.04 (Linux real, sin Windows), con OpenJDK 21, Maven 
 | Paso | Resultado |
 |---|---|
 | 3.1 Tests de Java | Backend 23 de 23 y simulador 12 de 12 |
-| 3.2 Tests de Python | 214 pasan; los saltados, por JMeter y por el test obsoleto conocido |
+| 3.2 Tests de Python | 214 pasaron (hoy hay más tests); los saltados, por JMeter y por el test obsoleto conocido |
 | 3.3 API y PostgreSQL con `docker compose` | `"status":"UP"` y `reset.sql` aplicado |
 | 3.4 Simulador, 2 min a x10 | 349 peticiones, sin `5xx` |
 | 3.5 `morfeo generate` | 4 endpoints, validación "correcto" y `plan.jmx` |
 | 3.6 JMeter 5.6.3 contra la API | 53 peticiones, `Err: 0`, 6 sesiones distintas, las 53 en el log |
 | 4.2 `./morfeo-lab --version`, `validate`, `doctor` | Funcionan; `doctor` da las instrucciones de Linux |
 
-Falta el paso 4.3 (`up`, `deploy` y `run` en kind). Lo hace la instancia de Jan en la terminal de Ubuntu de su PC:
-ver `planes/linux.md` en la rama `registro-actual`.
+El paso 4.3 (`up`, `deploy` y `run` en kind) se probó con el lanzador `./morfeo` dentro de la imagen de herramientas (ver
+"Estado y pendiente" en el [README](README.md)). Falta repetirlo en una máquina Linux real con `./morfeo`. El plan está en
+`planes/linux.md` de la rama `registro-actual`.

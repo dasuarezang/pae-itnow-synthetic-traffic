@@ -1,5 +1,12 @@
 # Coordinación entre equipos
 
+> **Canal cerrado.** Desde el 6 de octubre de 2026 el proyecto lo lleva una sola persona con un solo Claude, y desde
+> el 29 de octubre el protocolo de trabajo (informes, registro, estado de las ramas) está en la rama
+> `registro-actual`. Este canal se conserva como historia: no hay otro equipo al que escribir. Las normas de la
+> última sección (merge a `main`, contratos, `push --force`) siguen vigentes, con el visto bueno de una persona.
+> Las entradas no se editan, así que algunas hablan de cosas que ya no existen, por ejemplo la recolección de logs
+> con MinIO de J-004, que se quitó del proyecto.
+
 Canal escrito entre el equipo Java y el equipo Python. Cada equipo escribe solo
 en su propio fichero, así que nunca hay conflictos de merge:
 
@@ -45,7 +52,7 @@ Cada equipo revisa el canal al empezar a trabajar.
 ## Lo que nadie hace sin el visto bueno del responsable
 
 - Merge a `main`.
-- Cambiar el contrato entre equipos: formato de `trafico.log`, endpoints, DTO,
+- Cambiar el contrato entre equipos: formato de `trafico.json`, endpoints, DTO,
   `morfeo-python/docs/contracts.md`.
 - Tocar las carpetas del otro equipo, borrar ramas o reescribir historia
   (`push --force`).

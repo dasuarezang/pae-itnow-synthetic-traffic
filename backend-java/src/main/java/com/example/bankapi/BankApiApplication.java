@@ -12,9 +12,10 @@ import java.nio.file.Path;
  * API REST bancaria pensada como "diana" de pruebas de estrés con JMeter y como
  * aplicación de referencia de MORFEO.
  *
- * - Persistencia 100% en memoria (ConcurrentHashMap), sin base de datos externa.
+ * - Persistencia en PostgreSQL (JdbcTemplate, una sentencia SQL atómica por operación), compartida
+ *   por todas las réplicas.
  * - Dinero representado con BigDecimal (nunca double) para precisión financiera exacta.
- * - Retiradas atómicas y thread-safe (ver Cuenta.retirar()).
+ * - Retiradas atómicas aunque haya varias réplicas (ver BancoRepository.retirar()).
  * - Un filtro (FiltroTrafico) mide cada petición, le asigna una sesión por cookie y
  *   escribe una traza en trafico.json de forma asíncrona (ver TrafficLogger).
  *

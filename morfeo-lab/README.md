@@ -6,7 +6,7 @@
 The MORFEO lab runs the load tests that the MORFEO AI engine designs, against a Java application deployed on
 Kubernetes, and tells you **how much the application can take and where it gives in first**.
 
-Version 1.0.0 · Windows, Linux and macOS · Python 3.10+ · Docker, kind and kubectl
+Version 1.6.1 (see [CHANGELOG.md](CHANGELOG.md)) · Windows, Linux and macOS · Python 3.10+ · Docker, kind and kubectl
 
 ---
 
@@ -179,7 +179,9 @@ whole lab.
 | `deploy <application>` | Deploys `targets/<application>.yaml` (`--jar`, `--replicas`, `--restart`). |
 | `validate [plans]` | Checks plans without a cluster (`--show`, `--json`, `--generators`, `--application`). |
 | `run [plans]` | Runs plans and writes the results (`--no-autostop` to let the server fail without stopping). |
+| `stress <plan>` | Stress test with the load (users at once) set live on the control panel; `--auto` climbs by itself until the server breaks (`--start`, `--step`, `--hold`, `--max-users`, `--endpoint`). |
 | `stop [--reason text]` | Stops the running test from any terminal; the results so far are kept. |
+| `kill` | Emergency: kills the load generators at once; the results of that test are lost. |
 | `open [run\|history\|grafana]` | Opens results in the browser. |
 | `report <folder>` | Rebuilds the pages from the raw data (`--application` to use other objectives). |
 | `compare <run> <run>…` | Compares runs; the first one is the baseline. |

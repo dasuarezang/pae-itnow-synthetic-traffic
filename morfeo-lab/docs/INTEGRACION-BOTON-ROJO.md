@@ -1,5 +1,9 @@
 # Integración del botón rojo (rama `boton-rojo`)
 
+> **Documento histórico.** La rama `boton-rojo` ya está fusionada en `main` (lab 1.1.0) y el lab ha seguido
+> avanzando (hoy 1.6.1: botón KILL, modo estrés, usuarios a la vez). Para usar el lab, ver el
+> [README](../README.md) y el [CHANGELOG](../CHANGELOG.md); esta guía cuenta cómo se integró y se probó el botón.
+
 Guía para quien tenga el lab instalado (kind, Docker y JMeter) y para su instancia de Claude Code. La rama sale de
 `CodigoLimpio` y solo toca `morfeo-lab/`. Tests unitarios: 201, 8 saltados porque necesitan JMeter real. **Probado en
 kind el 29 Oct 2026** (resultado al final). Falta solo un clic real en el botón desde un navegador: en la integración se

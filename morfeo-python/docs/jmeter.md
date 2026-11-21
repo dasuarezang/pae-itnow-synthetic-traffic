@@ -46,7 +46,8 @@ idéntico byte a byte.
 - **Carga.** Por defecto reproduce la curva por hora del perfil con su
   intensidad real (sesiones por hora), con cada hora comprimida en 60 segundos.
   Con `--mode steps` hace una escalera de múltiplos de la hora pico para buscar
-  la saturación. Las sesiones de cada Thread Group llegan como un único proceso
+  la saturación. Con `--mode live` no hay curva: el lab dice en cada momento cuántos
+  usuarios hay dentro (ver "Modo `live`"). Las sesiones de cada Thread Group llegan como un único proceso
   de Poisson, que se reparten los hilos del grupo.
 - **Aciertos y fallos.** Una respuesta 2xx, 3xx o 4xx es un acierto: en MORFEO
   los 4xx (por ejemplo, fondos insuficientes) son uso normal y van en
@@ -100,7 +101,9 @@ morfeo jmeter profile.json endpoints.json -o plan.jmx \
 | `profile` | | `profile.json` de `morfeo train` |
 | `endpoints` | | `endpoints.json` de `morfeo scan` |
 | `-o`, `--out` | `plan.jmx` | fichero del plan |
-| `--mode` | `curve` | `curve`: curva por hora del perfil. `steps`: escalera de carga |
+| `--mode` | `curve` | `curve`: curva por hora del perfil. `steps`: escalera de carga. `live`: carga regulada en vivo desde el panel de `morfeo-lab stress`, en usuarios a la vez (cada hilo es un usuario). Ver "Modo `live`" |
+| `--duration` | `3600` | `live`: segundos que dura como mucho la prueba |
+| `--rich-pool` | `1000` | `live`: cuentas con saldo de sobra para los usuarios dedicados de un endpoint |
 | `--slot-seconds` | `60` | segundos de prueba por cada hora de la curva (`curve`) |
 | `--factor` | `1.0` | multiplica las sesiones por hora, en los dos modos |
 | `--hours` | todas | horas de la curva: `8-20`, `8,9,10`, `22-2` (cruza la medianoche). Se recorren en el orden escrito |
@@ -128,6 +131,25 @@ El endpoint de alta se detecta solo: el primer `POST` cuya ruta contiene
 `crear`, `create`, `register` o `signup` y cuyo cuerpo tiene el campo id. El
 conversor dice cuál ha elegido y si había otros candidatos. El alta se envía
 con el método del endpoint (`POST` si es `ANY`).
+
+## Modo `live`: carga regulada en vivo
+
+`morfeo jmeter ... --mode live` genera el plan que usa `morfeo-lab stress`. No sigue una curva ni una escalera: cada
+hilo del Thread Group es **un usuario** con un número fijo, y el plan lee cada 2 s del panel de control del lab
+cuántos usuarios quiere (`control_url`, ruta `/state`; sin ella, las propiedades `stress_global` y `stress_ep_<i>`).
+Un usuario está dentro si su número está por debajo del pedido; si no, espera sin enviar nada.
+
+- **Usuarios de sesión:** siguen la cadena de Markov del perfil con sus esperas, como en los otros modos, y al acabar
+  una sesión empiezan otra con otra cuenta del pool.
+- **Usuarios dedicados** de un endpoint: repiten solo ese endpoint, con la espera que dan los logs después de él
+  (botón Focus del panel).
+- Los hilos los fija el lab al lanzar (`live_threads`, por defecto 1.000 en el plan) y son el máximo de usuarios a la
+  vez. Un usuario que entra lo hace en los segundos siguientes y uno que sale termina antes su sesión.
+- Las cuentas (el pool y las de `--rich-pool`) las da de alta el lab, así que `--pool-only` no tiene sentido con este
+  modo. El plan escribe cada 2 s los usuarios dentro, que Grafana muestra como usuarios virtuales.
+
+El detalle está en el comentario de cabecera de `morfeo-python/src/morfeo/jmeter_plan/live.py` y, para el uso, en el
+[README del lab](../../morfeo-lab/README.md).
 
 ## Ejecutar el plan con JMeter (modo no gráfico)
 
