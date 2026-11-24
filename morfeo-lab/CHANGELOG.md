@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.0
+
+- **Two clusters on two machines** (`topology: split` in `config/lab.yaml`, guide in `docs/TWO-MACHINES.md`): the
+  server apart from the load, physically. The cluster of this machine keeps the generators, Grafana, the stress panel
+  and the buttons; the application and its database run in a cluster on a server machine, which
+  `up --side server --address <IP> --clients-address <IP>` creates there once, published on the network, writing the
+  access file `config/server.kubeconfig` to copy to this machine. Then every command runs here as before: `up` also
+  installs the Prometheus of the server and starts an image registry (`localhost:5001`) the server nodes pull from;
+  `deploy` pushes the application there; the generators send their requests to `http://<address>:7070`; logs, flame
+  graphs and the database reset go through the API of the server cluster. The Prometheus of the clients copies the
+  series of the server one (federation), so Grafana, the reports and the breaking-point analysis are unchanged.
+- **`doctor`** checks the server machine (API, Prometheus, application, clock, registry); **`status`** shows both
+  clusters; **`down`** and **`down --side server`** switch each side off; **`resources`** counts only the generators
+  and the monitoring against this Docker when the application is on the server machine.
+- `topology: single` (the default) is the lab as it was.
+
 ## 1.6.1
 
 - **The MORFEO logo** (`deploy/brand/logo.svg`, the project logo redrawn as a vector) on the pages of the lab: the

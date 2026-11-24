@@ -7,23 +7,22 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from .. import report, state
+from .. import breaking, report, state, stresscontrol, topology
 from ..cluster import ensure_lab_images, tools_for
 from ..config import Target
 from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
-from .. import breaking, stresscontrol
-from ..killswitch import Killed, clear_marker, killed
 from ..images import Images
-from ..kube import Kube
+from ..killswitch import Killed, clear_marker, killed
+from ..kube import Kube, kubes
 from ..paths import ROOT, rel
 from ..scenario import Scenario, choose_generators, load_scenario
 from ..shell import cmd_name, require_tools
 from ..units import ms, num, parse_duration, plural, slug
 from .execute import prometheus, run_scenario
-from .outputs import finalize, verdict_badge
 from .generators import GeneratorPod, in_parallel
+from .outputs import finalize, verdict_badge
 from .stop import BY_HAND, StopRequest, StopServer
 
 
@@ -60,8 +59,10 @@ def parse_properties(items: list[str]) -> dict[str, str]:
 def prepare(lab: dict, target: str | None) -> tuple[Kube, Target]:
     """The cluster is reachable and the right application is deployed."""
     require_tools(*tools_for(lab))
-    kube = Kube(lab)
+    app_kube, kube = kubes(lab)
     kube.require_cluster()
+    if app_kube is not kube:
+        app_kube.require_cluster()
     t = state.current_target(lab, target)
     deployed = state.load(lab).get("target_name")
     if deployed and deployed != t.name:
@@ -149,12 +150,13 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
         scenarios.append((s, base))
     if baseline and not any(b for _, b in scenarios):
         raise LabError(f"The baseline run was not found or has none of these scenarios: {baseline}")
-    if not kube.kout("get", "deployment/app", "-n", lab["namespaces"]["app"], "--ignore-not-found"):
+    app_kube = Kube(lab, topology.SERVER)
+    if not app_kube.kout("get", "deployment/app", "-n", lab["namespaces"]["app"], "--ignore-not-found"):
         raise LabError(f"The application '{t.name}' is not deployed.\nDeploy it with: {cmd_name()} deploy {t.name}")
     ensure_lab_images(Images(lab, kube), lab, quiet=True)   # images can disappear from the nodes under disk pressure
 
     run_id, run_dir = new_run_dir(lab, tag)
-    replicas = len(app_pods(kube, lab["namespaces"]["app"])) or t.replicas
+    replicas = len(app_pods(app_kube, lab["namespaces"]["app"])) or t.replicas
     n = len(files)
     step(f"Run {run_id}")
     kv("Application", f"{t.name} · {plural(replicas, 'replica', 'replicas')}")

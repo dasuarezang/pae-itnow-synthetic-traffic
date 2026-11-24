@@ -11,25 +11,33 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import container, profiling, state
+from .. import container, profiling, state, topology
 from ..analysis.summary import iso
 from ..cluster import ensure_lab_images
 from ..config import Target, client_properties
 from ..console import LIVE, dim, info, kv, ok, step, task, warn
-from ..deploy import app_pods, reset_data, restart_app, wait_ready
 from ..dashboard import JMETER, SERVER
+from ..deploy import app_pods, reset_data, restart_app, wait_ready
 from ..errors import LabError
-from ..killswitch import clear_marker, kill_url
 from ..images import Images, generator_image
+from ..killswitch import clear_marker, kill_url
 from ..kube import Kube, render
-from ..shell import cmd_name
 from ..paths import rel
 from ..prom import Prom, app_queries
 from ..scenario import Scenario, choose_generators, compile_bundle, load_text, secret_values
+from ..shell import cmd_name
 from ..units import fmt_duration, parse_duration
 from .collect import collect_profile, jmeter_dashboard, log_offsets, pod_changes, redact, save_replica_logs
-from .generators import (LiveStats, PollFailed, Roster, explain_jmeter_failure, in_parallel, out_of_resources,
-                         wait_generators, watch)
+from .generators import (
+    LiveStats,
+    PollFailed,
+    Roster,
+    explain_jmeter_failure,
+    in_parallel,
+    out_of_resources,
+    wait_generators,
+    watch,
+)
 from .outputs import finalize
 from .stop import BY_TEXT, AutoStop, StopRequest, StopServer
 
@@ -125,7 +133,8 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
                  autostop: dict | None = None, stop_page: StopServer | None = None, seed_sql: str | None = None) -> dict:
     """Run one (already validated) scenario and write its results. `autostop` is the configuration of the automatic
     stop (None: off); `stop_page` the page that stops it by hand while it runs."""
-    kube = Kube(lab)
+    kube = Kube(lab)                       # the generators
+    app_kube = Kube(lab, topology.SERVER)  # the application: the same cluster unless topology is split
     images = Images(lab, kube)
     ns_gen, ns_app = lab["namespaces"]["generators"], lab["namespaces"]["app"]
     gen_cfg = lab["generators"]
@@ -151,12 +160,12 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
         info("Restarting the application (cold JVM)")
         restart_app(lab, t)
     else:
-        ensure_replicas(kube, ns_app, t)
+        ensure_replicas(app_kube, ns_app, t)
     if reset or seed_sql:
         reset_data(lab, t, seed_sql, reset=reset)
     readers = st.get("readers") or {f: "app" for f in t.data["logs"]["files"]}
-    pods_before = {p["name"]: p for p in app_pods(kube, ns_app)}
-    offsets = log_offsets(kube, ns_app, readers, list(pods_before))
+    pods_before = {p["name"]: p for p in app_pods(app_kube, ns_app)}
+    offsets = log_offsets(app_kube, ns_app, readers, list(pods_before))
     profile_cfg = st.get("profiling")
 
     ensure_lab_images(images, lab, quiet=True)   # the cluster may have lost an image since the run started
@@ -179,7 +188,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
     secrets_values = secret_values(client)
     with tempfile.TemporaryDirectory(prefix="morfeo-secret-") as tmp:
         secrets = Path(tmp)
-        for w in compile_bundle(s, bundle, app_url=t.url(ns_app), generators=count, client=client, secrets_dir=secrets):
+        for w in compile_bundle(s, bundle, app_url=topology.target_url(lab, t), generators=count, client=client, secrets_dir=secrets):
             warn(w)
         if properties:
             with (bundle / "morfeo.properties").open("a", encoding="utf-8") as fh:
@@ -207,7 +216,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
                     tk.detail = "clearing the profiler"
                     t_clear = time.time()
                     profile_offsets = {pod: clock - t_clear
-                                       for pod, clock in profiling.clear(kube, ns_app, list(pods_before)).items()}
+                                       for pod, clock in profiling.clear(app_kube, ns_app, list(pods_before)).items()}
         except BaseException:
             delete_job()
             raise
@@ -303,13 +312,13 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
                 delete_job()
 
     time.sleep(2)   # lets the asynchronous logger of the application write its last lines
-    pods_after = app_pods(kube, ns_app)
+    pods_after = app_pods(app_kube, ns_app)
     changes = pod_changes(pods_before, pods_after)
-    saved = save_replica_logs(kube, ns_app, readers, pods_after, offsets, out_dir / "app", started_at)
+    saved = save_replica_logs(app_kube, ns_app, readers, pods_after, offsets, out_dir / "app", started_at)
     snapshot = prom.snapshot(app_queries(ns_app, ns_gen), t_start - 30, t_end + 10, step=5) if prom else {}
     profile = None
     if profile_cfg:
-        profile = collect_profile(kube, ns_app, profile_cfg, profile_offsets, pods_after, scenario_info, out_dir,
+        profile = collect_profile(app_kube, ns_app, profile_cfg, profile_offsets, pods_after, scenario_info, out_dir,
                                   t_start, t_end)
 
     meta = {

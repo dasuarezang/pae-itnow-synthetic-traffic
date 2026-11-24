@@ -18,9 +18,19 @@ from pathlib import Path
 
 import yaml
 
-from . import state
-from .config import (LAB_DEFAULTS, RESOURCE_KEYS, check_quantity, load_lab, load_target, read_resources, read_yaml,
-                     resources_errors, resources_path, target_files)
+from . import state, topology
+from .config import (
+    LAB_DEFAULTS,
+    RESOURCE_KEYS,
+    check_quantity,
+    load_lab,
+    load_target,
+    read_resources,
+    read_yaml,
+    resources_errors,
+    resources_path,
+    target_files,
+)
 from .console import dim, hint, info, kv, ok, step, table, warn
 from .errors import LabError
 from .paths import rel
@@ -150,7 +160,11 @@ def set_values(path: Path, app: str | None, values: dict[str, str], reset: bool,
 
 
 def capacity(lab: dict, t, docker_bytes: int | None, docker_cpus: int | None) -> list[str]:
-    """Warnings when the lab does not fit in Docker, and a line with how many generators fit."""
+    """Warnings when the lab does not fit in Docker, and a line with how many generators fit. With topology: split the
+    application and its database are on the server machine: they do not count against the Docker of this one."""
+    split = topology.split(lab)
+    if split:
+        t = None
     gen = lab["generators"]
     gen_mem, gen_cpu = parse_memory(gen["memory"]), parse_cpu(gen["cpu"])
     fixed = KUBERNETES_MEMORY + LAB_SERVICES_MEMORY["always"]
@@ -189,8 +203,13 @@ def capacity(lab: dict, t, docker_bytes: int | None, docker_cpus: int | None) ->
         if per_node >= 1:
             notes.append(f"CPU: Docker has {docker_cpus} CPUs; {per_node * nodes} generator"
                          f"{'s' if per_node * nodes != 1 else ''} of {num(gen_cpu, 1)} CPU fit on the generator "
-                         f"node{'s' if nodes != 1 else ''}. The application, the database and the generators share "
-                         "those CPUs.")
+                         f"node{'s' if nodes != 1 else ''}. "
+                         + ("Only the generators and the monitoring use them: the application is on the server machine."
+                            if split else "The application, the database and the generators share those CPUs."))
+    if split:
+        notes.append("The application and its database run on the server machine (topology: split): its Docker must "
+                     "hold them. --app-* and --db-* are set here and applied by deploy; --docker-* of the server "
+                     "machine are set there.")
     return notes
 
 

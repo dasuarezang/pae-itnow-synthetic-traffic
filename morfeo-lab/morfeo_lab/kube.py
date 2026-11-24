@@ -3,6 +3,13 @@
 Two cluster providers:
   kind      the lab creates and owns a multi-node kind cluster (the default, reproducible)
   existing  any cluster kubectl can reach: Docker Desktop's Kubernetes, minikube, k3s, a real one
+
+With `topology: split` (topology.py) there are two clusters, and a Kube is one of them, its `side`:
+  clients   the cluster of `cluster:` (generators, monitoring): as always
+  server    the cluster of `split.server` (the application). From the clients machine it is `remote`: kubectl with
+            the access file the server machine wrote. On the server machine itself (`up --side server`) it is a
+            local kind cluster (`local_server=True`).
+With `topology: single` both sides are the same cluster.
 """
 from __future__ import annotations
 
@@ -11,10 +18,11 @@ import json
 import socket
 import subprocess
 import time
+from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from . import container
+from . import container, topology
 from .errors import LabError
 from .paths import DEPLOY
 from .shell import cmd_name, out, run
@@ -33,13 +41,27 @@ def free_port() -> int:
 
 
 class Kube:
-    def __init__(self, lab: dict):
+    def __init__(self, lab: dict, side: str = topology.CLIENTS, local_server: bool = False):
         self.lab = lab
         c = lab["cluster"]
-        self.provider = c["provider"]
-        self.cluster = c["name"]
+        self.split = topology.split(lab)
+        self.side = side if self.split else topology.CLIENTS
+        self.kubeconfig: str | None = None
         self.ns = lab["namespaces"]
         self.pools = bool(c["pools"])
+        if self.side == topology.SERVER:
+            self.cluster = topology.server_cfg(lab)["name"]
+            self.context = f"kind-{self.cluster}"
+            self.pools = True
+            if local_server:   # on the server machine: the kind cluster it owns
+                self.provider = "kind"
+                container.ensure_kubeconfig(lab, name=self.cluster)
+            else:              # from the clients machine: through the network
+                self.provider = "remote"
+                self.kubeconfig = str(topology.kubeconfig_path(lab))
+            return
+        self.provider = c["provider"]
+        self.cluster = c["name"]
         if c.get("context"):
             self.context = c["context"]
         elif self.provider == "kind":
@@ -48,9 +70,15 @@ class Kube:
         else:
             self.context = out(["kubectl", "config", "current-context"], check=False) or None
 
+    @property
+    def where(self) -> str:
+        """How to name this cluster in messages."""
+        return f"the {self.side} cluster" if self.split else "the cluster"
+
     # ------------------------------------------------------------ kubectl
     def k(self, *args: str) -> list[str]:
-        return ["kubectl", *(["--context", self.context] if self.context else []), *args]
+        return ["kubectl", *(["--kubeconfig", self.kubeconfig] if self.kubeconfig else []),
+                *(["--context", self.context] if self.context else []), *args]
 
     def kubectl(self, *args: str, **kw):
         return run(self.k(*args), **kw)
@@ -83,11 +111,22 @@ class Kube:
     def cluster_exists(self) -> bool:
         if self.provider == "kind":
             return self.cluster in out(["kind", "get", "clusters"], check=False).split()
+        if self.kubeconfig and not Path(self.kubeconfig).is_file():
+            return False
         return run(self.k("get", "--raw", "/readyz"), check=False, capture=True, quiet=True,
                    timeout=20).returncode == 0
 
     def require_cluster(self):
         if not self.cluster_exists():
+            if self.provider == "remote":
+                sc = topology.server_cfg(self.lab)
+                if not Path(self.kubeconfig).is_file():
+                    raise LabError(f"There is no access file for the server cluster ({sc['kubeconfig']}).\n"
+                                   + topology.server_side_hint(self.lab))
+                raise LabError(f"Cannot reach the server cluster at {topology.address(self.lab)}:{sc['ports']['api']}.\n"
+                               f"Check that the server machine is on and its lab is up ({cmd_name()} up --side server "
+                               "there), that both machines are on the same network and that its firewall lets the "
+                               "ports through.")
             if self.provider == "kind":
                 raise LabError(f"The cluster '{self.cluster}' does not exist yet.\nCreate it with: {cmd_name()} up")
             raise LabError(f"Cannot reach the Kubernetes cluster (context: {self.context or 'current'}).\n"
@@ -122,3 +161,9 @@ class Kube:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+def kubes(lab: dict) -> tuple[Kube, Kube]:
+    """(server, clients). With one cluster, the same object twice."""
+    clients = Kube(lab)
+    return (Kube(lab, topology.SERVER) if topology.split(lab) else clients), clients

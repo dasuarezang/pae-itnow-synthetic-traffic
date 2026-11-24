@@ -61,6 +61,9 @@ the application receives. Everything the lab adds is *measurement*.
 
 - The **application** and the **generators** run on different nodes, so a generator never takes CPU from the
   application, and the application always has the same resources between runs.
+- When the server must be **physically** apart from the load, `topology: split` runs two clusters on two machines: the
+  application and its database on a server machine, the generators, Grafana and the buttons here
+  ([docs/TWO-MACHINES.md](docs/TWO-MACHINES.md)).
 - Each scenario is a Kubernetes *Job*. If the plan allows it, the lab runs it on several generators and divides the
   load between them **exactly** (the total load never depends on the number of generators).
 - Before every scenario the database is restored to the same state, so every run starts from the same data.
@@ -171,9 +174,10 @@ whole lab.
 |---|---|
 | `doctor` | Checks this machine and prints the next step. |
 | `up` | Creates or updates the lab (cluster, images, monitoring). |
+| `up --side server` | `topology: split`, on the server machine: creates the server cluster and its access file (`--address`, `--clients-address`). |
 | `status` | Shows nodes, pods, the deployed application and how to reach Grafana. |
 | `dashboard` | Port-forwards Grafana, Prometheus and the application to `localhost` (clusters other than kind). |
-| `down [--destroy]` | Removes the application and the generators, or the whole lab. |
+| `down [--destroy]` | Removes the application and the generators, or the whole lab (`--side server` on the server machine of a split lab). |
 | `resources` | Shows or sets the CPU and memory of the application, its database, the generators and Docker (`--app-*`, `--db-*`, `--gen-*`, `--docker-*`, `--reset`). |
 | `bundle [--arch amd64,arm64]` | Every image, the code and the JARs in `dist/morfeo-offline-<arch>/`, for a machine without the internet (`morfeo load <folder>` there). |
 | `deploy <application>` | Deploys `targets/<application>.yaml` (`--jar`, `--replicas`, `--restart`). |
@@ -287,6 +291,7 @@ JMETER_HOME=/opt/apache-jmeter python3 -m unittest tests.test_engine   # runs re
 |---|---|
 | [docs/SETUP.md](docs/SETUP.md) | Installation details, Windows memory, proxies, ports, troubleshooting |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Every option of `config/lab.yaml` |
+| [docs/TWO-MACHINES.md](docs/TWO-MACHINES.md) | The server and the load on two machines (`topology: split`) |
 | [docs/TARGETS.md](docs/TARGETS.md) | Every option of an application file |
 | [docs/SCENARIOS.md](docs/SCENARIOS.md) | What the lab accepts in a plan, how it divides the load, `validate --json` |
 | [docs/SUMMARY.md](docs/SUMMARY.md) | The `summary.json` contract |

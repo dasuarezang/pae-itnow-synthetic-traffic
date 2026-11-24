@@ -27,19 +27,20 @@ def active() -> bool:
     return os.environ.get("MORFEO_CONTAINER") == "1"
 
 
-def node_host(lab: dict) -> str | None:
+def node_host(lab: dict, name: str | None = None) -> str | None:
     """The name the container reaches the cluster by (kind only), or None outside the image."""
     if not active() or lab["cluster"]["provider"] != "kind":
         return None
-    return f"{lab['cluster']['name']}-control-plane"
+    return f"{name or lab['cluster']['name']}-control-plane"
 
 
-def ensure_kubeconfig(lab: dict, force: bool = False) -> None:
+def ensure_kubeconfig(lab: dict, force: bool = False, name: str | None = None) -> None:
     """Inside the image, point kubectl at the kind cluster through the `kind` network (the kubeconfig kind writes
     uses 127.0.0.1 of the machine, which the container cannot reach). Once per process, or again with `force`
-    right after the cluster is created."""
-    name = lab["cluster"]["name"]
-    if not node_host(lab) or (name in _kubeconfig_done and not force):
+    right after the cluster is created. `name`: another kind cluster of this machine (the server cluster of a split
+    lab, on the server machine)."""
+    name = name or lab["cluster"]["name"]
+    if not node_host(lab, name) or (name in _kubeconfig_done and not force):
         return
     if name not in out(["kind", "get", "clusters"], check=False).split():
         return   # not created yet: `up` calls this again after creating it

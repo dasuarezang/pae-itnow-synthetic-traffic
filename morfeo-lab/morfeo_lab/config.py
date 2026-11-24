@@ -32,6 +32,25 @@ LAB_DEFAULTS: dict = {
         "registry": None,
         "ports": {"grafana": 3000, "prometheus": 9090, "app": 7070, "stop": 7071, "kill": 7072, "control": 7073},
     },
+    # single : the application and the load generators in one cluster (the cluster above)
+    # split  : two clusters on two machines. The cluster above holds the load generators, Grafana and the buttons
+    #          (the "clients", where the commands run); the application and its database live in the cluster of
+    #          `split.server`, on another machine of the network (created there with `up --side server`).
+    "topology": "single",
+    "split": {
+        "server": {
+            # IP (or name) of the server machine as this machine and its pods reach it. host.docker.internal
+            # tries both clusters on one machine.
+            "address": None,
+            # The access file `up --side server` writes on the server machine: copy it to this path.
+            "kubeconfig": "config/server.kubeconfig",
+            "name": "morfeo-server",
+            # Ports the server machine publishes on its network (open them in its firewall)
+            "ports": {"api": 6443, "app": 7070, "prometheus": 9090},
+        },
+        # Images built here (the application, its agents) reach the server through a registry on this machine
+        "registry": {"port": 5001},
+    },
     "namespaces": {"app": "morfeo-app", "generators": "morfeo-generators", "monitoring": "morfeo-monitoring"},
     "generators": {
         "jmeter_plugins": ["jpgc-casutg", "jpgc-tst", "jpgc-functions", "jpgc-dummy"],
@@ -68,6 +87,7 @@ LAB_DEFAULTS: dict = {
 }
 
 PROVIDERS = ("kind", "existing")
+TOPOLOGIES = ("single", "split")
 IMAGE_LOADERS = ("auto", "kind", "docker", "minikube", "k3s", "registry")
 PROFILE_EVENTS = ("cpu", "wall", "alloc", "lock")
 
@@ -126,6 +146,7 @@ def load_lab(path: str | None = None) -> dict:
         errs.append(f"cluster.image_loader must be one of {', '.join(IMAGE_LOADERS)}")
     if c["image_loader"] == "registry" and not c.get("registry"):
         errs.append("cluster.registry is required when cluster.image_loader is registry")
+    errs += split_errors(cfg)
     plugins = gen["jmeter_plugins"]
     if not isinstance(plugins, list) or not all(isinstance(x, str) and re.fullmatch(r"[\w.-]+", x) for x in plugins):
         errs.append("generators.jmeter_plugins must be a list of plugin ids, for example [jpgc-casutg, jpgc-tst]")
@@ -184,6 +205,30 @@ def load_lab(path: str | None = None) -> dict:
     cfg["_resources"] = over
     cfg["_results_dir"] = (ROOT / cfg["results"]["dir"]).resolve()
     return cfg
+
+
+def split_errors(cfg: dict) -> list[str]:
+    """What is wrong with `topology` and `split` (the address is checked when it is needed: `up --side server` on the
+    server machine does not need it in the file)."""
+    errs = []
+    if cfg["topology"] not in TOPOLOGIES:
+        return [f"topology must be one of {', '.join(TOPOLOGIES)}"]
+    sp = cfg["split"]
+    ports = {**sp["server"]["ports"], "registry": sp["registry"]["port"]}
+    for k, v in ports.items():
+        try:
+            if not 1 <= int(v) <= 65535:
+                raise ValueError
+        except (TypeError, ValueError):
+            errs.append(f"split ports: {k} must be a port number (1-65535)")
+    if cfg["topology"] == "split":
+        if cfg["cluster"]["provider"] != "kind":
+            errs.append("topology: split needs cluster.provider: kind (the lab creates both clusters)")
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", str(sp["server"]["name"] or "")):
+            errs.append("split.server.name must be a cluster name (lowercase letters, digits and dashes)")
+        elif sp["server"]["name"] == cfg["cluster"]["name"]:
+            errs.append("split.server.name must differ from cluster.name (both clusters may run on one machine)")
+    return errs
 
 
 # ====================================================================== resources set on this machine

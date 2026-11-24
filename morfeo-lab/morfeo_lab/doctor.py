@@ -12,9 +12,10 @@ import ssl
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
-from . import container, state
+from . import container, state, topology
 from .config import load_target, target_files
 from .console import bold, dim, error, hint, info, ok, step, warn
 from .errors import LabError
@@ -216,7 +217,59 @@ class Doctor:
         where = ("own kind cluster" if c["provider"] == "kind"
                  else f"existing cluster ({c.get('context') or 'current context'})")
         where += " with separate nodes for the application and the generators" if c["pools"] else ", single node"
+        if topology.split(self.lab):
+            where = "two clusters (topology: split): the generators here, the application on the server machine"
         ok(f"{rel(self.lab['_path'])} · {where}")
+
+    def server(self):
+        """topology: split: the server machine answers on every port the lab needs, and its clock agrees."""
+        if not topology.split(self.lab):
+            return
+        step("Server machine")
+        sc = topology.server_cfg(self.lab)
+        try:
+            addr = topology.address(self.lab)
+        except LabError as e:
+            self.good = False
+            warn(str(e))
+            return
+        if not topology.kubeconfig_path(self.lab).is_file():
+            self.good = False
+            warn(f"No access file {sc['kubeconfig']}. " + topology.server_side_hint(self.lab))
+            return
+        ports = sc["ports"]
+        checks = (("Kubernetes API", f"https://{addr}:{ports['api']}/readyz"),
+                  ("Prometheus", f"http://{addr}:{ports['prometheus']}/-/ready"),
+                  ("Application", f"http://{addr}:{ports['app']}/"))
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # only "does it answer": kubectl checks the certificate
+        down = []
+        for name, url in checks:
+            try:
+                urllib.request.urlopen(url, timeout=4, context=ctx if url.startswith("https") else None)
+                ok(f"{name} answers at {_base(url)}")
+            except urllib.error.HTTPError:
+                ok(f"{name} answers at {_base(url)}")
+            except (urllib.error.URLError, OSError):
+                down.append(name)
+                (warn if name == "Application" else error)(f"{name} does not answer at {_base(url)}"
+                                                           + (" (it answers once the application is deployed)"
+                                                              if name == "Application" else ""))
+        if {"Kubernetes API", "Prometheus"} & set(down):
+            self.good = False
+            info(f"Is the server machine on, with its lab up ({cmd_name()} up --side server)? Both machines on the "
+                 "same network? Its firewall must let these ports through:\n      "
+                 + topology.firewall_command([ports["api"], ports["app"], ports["prometheus"]], "MORFEO server"))
+            return
+        skew = topology.server_time_offset(self.lab)
+        if skew is not None:
+            (ok if abs(skew) <= 1 else warn)(f"Clock of the server machine: {skew:+.1f} s from this one"
+                                            + ("" if abs(skew) <= 1 else " · sync both clocks: the reports put "
+                                               "the metrics of the server off by that much"))
+        if self.docker_ok:
+            (ok if topology.registry_running() else info)(
+                f"Image registry ({topology.REGISTRY_CONTAINER}) "
+                + ("running" if topology.registry_running() else f"not running yet: {cmd_name()} up starts it"))
 
     def status(self) -> tuple[bool, dict]:
         step("Lab status")
@@ -313,12 +366,18 @@ class Doctor:
         return len(files)
 
 
+def _base(url: str) -> str:
+    u = urllib.parse.urlsplit(url)
+    return f"{u.scheme}://{u.netloc}"
+
+
 def run(lab: dict) -> int:
     d = Doctor(lab)
     d.machine()
     d.tools()
     d.network()
     d.configuration()
+    d.server()
     installed, st = d.status()
     first_ready = d.applications()
     n_scenarios = d.scenarios()

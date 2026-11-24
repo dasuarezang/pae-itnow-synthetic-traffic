@@ -1,0 +1,34 @@
+# Written by `morfeo-lab up --side server` from config/lab.yaml (topology: split): do not edit.
+# The server cluster: the application, its database and their Prometheus, on the server machine. Its API, the
+# application and Prometheus are published on every interface of the machine, for the clients machine.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: {{ name }}
+networking:
+  apiServerAddress: "0.0.0.0"
+  apiServerPort: {{ ports.api }}
+# the clients machine reaches the API by its address: the certificate of the API must name it
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      certSANs: [{% for a in sans %}"{{ a }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+# images built on the clients machine come from its registry (topology.py)
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+nodes:
+  - role: control-plane
+    image: {{ node_image }}
+    labels:
+      morfeo.io/pool: system
+    extraPortMappings:
+      - { containerPort: 30070, hostPort: {{ ports.app }}, protocol: TCP }
+      - { containerPort: 30090, hostPort: {{ ports.prometheus }}, protocol: TCP }
+{%- for i in range(app_nodes) %}
+  - role: worker
+    image: {{ node_image }}
+    labels:
+      morfeo.io/pool: app
+{%- endfor %}

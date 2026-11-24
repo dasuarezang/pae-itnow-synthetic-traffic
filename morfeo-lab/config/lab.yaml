@@ -35,6 +35,21 @@ cluster:
     kill: 7072         # emergency button: kills JMeter at once (the red KILL button in Grafana); in the cluster
     control: 7073      # control panel of stress tests (`morfeo-lab stress`): sliders that set the load live
 
+# One cluster, or two clusters on two machines (the server apart from the load, as a client may ask):
+#   single : everything in the cluster above (the usual choice)
+#   split  : the cluster above holds the load generators, Grafana and the buttons; the application and its
+#            database run in another cluster on another machine of the network, created THERE with
+#              morfeo-lab up --side server --address <its IP> --clients-address <IP of this machine>
+#            which writes config/server.kubeconfig: copy it to this machine. Step by step: docs/TWO-MACHINES.md
+topology: single
+split:
+  server:
+    address:                    # IP of the server machine (host.docker.internal: both clusters on this machine)
+    kubeconfig: config/server.kubeconfig
+    name: morfeo-server
+    ports: { api: 6443, app: 7070, prometheus: 9090 }   # open them in the firewall of the server machine
+  registry: { port: 5001 }      # images built here reach the server through this port of this machine
+
 namespaces:
   app: morfeo-app
   generators: morfeo-generators
