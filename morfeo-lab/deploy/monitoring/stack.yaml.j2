@@ -90,6 +90,9 @@ data:
       # reports and the analyses read one Prometheus. Its alerts are evaluated here again, not copied.
       - job_name: morfeo-server
         honor_labels: true
+        # federated samples carry their own timestamps: without this, a series that ends on the server (a restarted
+        # pod) would still count here for the 5 min lookback
+        track_timestamps_staleness: true
         metrics_path: /federate
         params:
           "match[]": ['{__name__=~".+", __name__!~"ALERTS.*"}']
@@ -219,7 +222,6 @@ spec:
             - --storage.tsdb.path=/prometheus
             - --storage.tsdb.retention.time={{ mon.retention }}
             - --storage.tsdb.retention.size={{ mon.retention_size }}
-            - --web.enable-lifecycle
             - --web.page-title=MORFEO · Prometheus
           ports: [ { containerPort: 9090 } ]
           resources:

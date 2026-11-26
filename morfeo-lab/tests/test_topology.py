@@ -151,6 +151,13 @@ class Manifests(unittest.TestCase):
         self.assertTrue(fed["honor_labels"])
         self.assertEqual(fed["static_configs"][0]["targets"], ["192.168.1.50:9090"])
         self.assertIn("ALERTS", fed["params"]["match[]"][0])   # the alerts are evaluated again, not copied
+        # a series that ends on the server (a restarted pod) must end here too, not linger for the 5 min lookback
+        self.assertTrue(fed["track_timestamps_staleness"])
+
+    def test_no_prometheus_can_be_shut_down_through_the_network(self):
+        for lab, side in ((split_lab(), "server"), (split_lab(), "clients"), (LAB, "all")):
+            text = " ".join(str(d) for d in self.stack(lab, side))
+            self.assertNotIn("enable-lifecycle", text)
 
     def test_one_cluster_keeps_one_prometheus_for_everything(self):
         prom = self.prometheus(self.stack(LAB, "all"))
@@ -179,6 +186,21 @@ class ServerMachine(unittest.TestCase):
         self.assertEqual(topology.firewall_command([6443, 7070], "MORFEO server"),
                          'netsh advfirewall firewall add rule name="MORFEO server" dir=in action=allow protocol=TCP '
                          'localport=6443,7070')
+        # only the other machine may reach the ports: they have no password
+        self.assertTrue(topology.firewall_command([5001], "r", "192.168.1.50").endswith("localport=5001 remoteip=192.168.1.50"))
+        self.assertNotIn("remoteip", topology.firewall_command([5001], "r", topology.SAME_MACHINE))
+
+    def test_the_server_machine_is_never_reached_through_a_proxy(self):
+        import urllib.request
+        handlers = [h for h in topology._OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
+        self.assertTrue(all(not h.proxies for h in handlers))   # an empty ProxyHandler replaces the default one
+
+    def test_the_application_things_of_a_run_go_to_the_server_cluster(self):
+        # with one cluster both are the same object, so only the code says which one each call uses
+        src = (Path(cluster.__file__).parent / "run" / "execute.py").read_text(encoding="utf-8")
+        for call in ("ensure_replicas(app_kube", "app_pods(app_kube", "log_offsets(app_kube", "profiling.clear(app_kube",
+                     "save_replica_logs(app_kube", "collect_profile(app_kube", "app_url=topology.target_url(lab, t)"):
+            self.assertIn(call, src)
 
     def test_up_takes_the_side_and_the_addresses(self):
         args = cli.build_parser().parse_args(["up", "--side", "server", "--address", "10.0.0.2",

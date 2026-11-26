@@ -246,7 +246,9 @@ class Doctor:
         down = []
         for name, url in checks:
             try:
-                urllib.request.urlopen(url, timeout=4, context=ctx if url.startswith("https") else None)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),   # a LAN address: no proxy
+                                                     urllib.request.HTTPSHandler(context=ctx))
+                opener.open(url, timeout=4)
                 ok(f"{name} answers at {_base(url)}")
             except urllib.error.HTTPError:
                 ok(f"{name} answers at {_base(url)}")
@@ -292,6 +294,8 @@ class Doctor:
                          "creates the cluster"))
             elif c["provider"] == "kind" and self.docker_ok:
                 for name, port in c["ports"].items():
+                    if topology.split(self.lab) and name == "app":
+                        continue   # the application port is published by the server cluster, not this one
                     if _port_in_use(port):
                         self.good = False
                         warn(f"Port {port} ({name}) is in use by another program: change it in config/lab.yaml "

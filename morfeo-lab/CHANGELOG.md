@@ -31,6 +31,20 @@
 - `morfeo jmeter --mode live --requests` no longer warns that there are no identified clients (in live mode the CSV
   gives the clients per hour).
 
+### Safety of the two machines
+
+- The firewall rules `up --side server` prints (and the guide) open the ports only to the other machine (`remoteip`):
+  the Kubernetes API, the application, Prometheus and the registry have no password.
+- Prometheus no longer accepts `/-/quit` or `/-/reload` from the network (`--web.enable-lifecycle` removed: the lab
+  never used it).
+- The federated series of the server end when they end there (`track_timestamps_staleness`): a restarted pod of the
+  application no longer counts twice for 5 minutes.
+- The checks of the server machine never go through a proxy of this machine; `up --side server` refuses a cluster
+  created for another address instead of writing an access file that cannot work; `doctor` does not report port 7070
+  as busy on the clients machine of a split lab.
+
+After updating, run `up` once: the stress control panel and Prometheus take their new configuration.
+
 ## 1.6.1
 
 - **The MORFEO logo** (`deploy/brand/logo.svg`, the project logo redrawn as a vector) on the pages of the lab: the

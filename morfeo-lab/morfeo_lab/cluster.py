@@ -201,8 +201,8 @@ def _monitoring(lab: dict, kube: Kube, images: Images, side: str):
                                capture=True, quiet=True, check=False)
         if res.returncode != 0:
             warn(f"{name.capitalize()}{where} is not ready: {(res.stderr or '').strip()[:200]}\n"
-                 f"Details: kubectl{' --kubeconfig ' + kube.kubeconfig if kube.kubeconfig else ''} "
-                 f"--context {kube.context} -n {ns} describe deployment/{name}")
+                 f"Details: kubectl{' --kubeconfig ' + kube.kubeconfig if kube.kubeconfig else ''}"
+                 f"{' --context ' + kube.context if kube.context else ''} -n {ns} describe deployment/{name}")
 
 
 def _namespaces(lab: dict, side: str | None) -> dict:
@@ -301,8 +301,9 @@ def up_server(lab: dict, address: str | None, clients_address: str | None):
         ok(f"Cluster '{kube.cluster}' is running")
         known = _server_info(kube)
         if known.get("address") and known["address"] != address:
-            warn(f"This cluster was created for the address {known['address']}, not {address}: its certificate does "
-                 f"not name the new one. Recreate it: {cmd_name()} down --side server --destroy, then this command.")
+            raise LabError(f"This cluster was created for the address {known['address']}, not {address}: its "
+                           "certificate does not name the new one. Recreate it: "
+                           f"{cmd_name()} down --side server --destroy, then this command.")
     else:
         config = render("kind/server.yaml.j2", name=kube.cluster, node_image=lab["cluster"]["node_image"],
                         ports=ports, sans=sans, app_nodes=lab["cluster"]["nodes"]["app"])
@@ -335,7 +336,9 @@ def up_server(lab: dict, address: str | None, clients_address: str | None):
     kv("Ports", f"{ports['api']} API · {ports['app']} application · {ports['prometheus']} Prometheus")
     if address != topology.SAME_MACHINE:
         info("1. Open those ports in the firewall of this machine (PowerShell as administrator):")
-        info("   " + topology.firewall_command([ports["api"], ports["app"], ports["prometheus"]], "MORFEO server"))
+        info("   " + topology.firewall_command([ports["api"], ports["app"], ports["prometheus"]], "MORFEO server",
+                                              clients_address))
+        info("   (only the clients machine may reach them: the API, the application and Prometheus have no password)")
         info(f"2. Copy {sc['kubeconfig']} to the same folder of the lab on the clients machine "
              "(a USB stick, a shared folder, an e-mail to yourself: it is the key to this cluster, keep it private).")
         info(f"3. On the clients machine: split.server.address: {address} in config/lab.yaml, then {cmd_name()} up")

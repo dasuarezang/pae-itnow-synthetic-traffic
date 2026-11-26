@@ -37,6 +37,8 @@ SAME_MACHINE = "host.docker.internal"   # both clusters on one machine (tests, a
 REGISTRY_CONTAINER = "morfeo-registry"
 REGISTRY_IMAGE = "registry:2.8.3"
 APP_NODE_PORT = 30070          # deploy/k8s/app.yaml.j2
+# the server machine is on the local network: never through a proxy of this machine (HTTP_PROXY, Windows settings)
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 PROMETHEUS_NODE_PORT = 30090   # deploy/monitoring/stack.yaml.j2
 
 
@@ -130,7 +132,7 @@ def in_registry(lab: dict, image: str) -> bool:
         "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, "
                   "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with _OPENER.open(req, timeout=5) as r:
             return r.status == 200
     except (urllib.error.URLError, OSError):
         return False
@@ -155,7 +157,7 @@ def external_kubeconfig(raw: str, server_address: str, api_port: int) -> str:
 
 def remote_reachable(url: str, timeout: float = 4) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=timeout):
+        with _OPENER.open(url, timeout=timeout):
             return True
     except urllib.error.HTTPError:
         return True   # it answered
@@ -168,7 +170,7 @@ def server_time_offset(lab: dict) -> float | None:
     import time
     try:
         t0 = time.time()
-        with urllib.request.urlopen(f"{server_prometheus_url(lab)}/api/v1/query?query=time()", timeout=4) as r:
+        with _OPENER.open(f"{server_prometheus_url(lab)}/api/v1/query?query=time()", timeout=4) as r:
             data = json.loads(r.read())
         t1 = time.time()
         return float(data["data"]["result"][0]) - (t0 + t1) / 2
@@ -176,9 +178,11 @@ def server_time_offset(lab: dict) -> float | None:
         return None
 
 
-def firewall_command(ports: list[int], name: str) -> str:
+def firewall_command(ports: list[int], name: str, remote: str | None = None) -> str:
+    """The Windows firewall rule that opens `ports`; with `remote`, only to that address (the other machine)."""
+    only = f" remoteip={remote}" if remote and remote != SAME_MACHINE else ""
     return (f'netsh advfirewall firewall add rule name="{name}" dir=in action=allow protocol=TCP '
-            f'localport={",".join(str(p) for p in ports)}')
+            f'localport={",".join(str(p) for p in ports)}{only}')
 
 
 def server_side_hint(lab: dict) -> str:

@@ -32,6 +32,10 @@ Everything else (plans, `run`, `stress`, the panel, the buttons, the results) wo
 - Administrator rights on the server machine to open its firewall (and on the clients machine for port 5001).
 - The clocks of both machines in sync (Windows: Settings > Time > Sync now). `doctor` and `up` say how far apart
   they are: the reports line up the metrics of the server with the requests of JMeter by time.
+- Internet on the server machine the first time: it downloads the images of PostgreSQL, Prometheus and the database
+  exporter itself (the application and its agents come from the clients machine).
+- A lab that ran with one cluster on the clients machine: delete it first (`down --destroy`). Its cluster has
+  application nodes and the port 7070, which the split lab does not use.
 
 ## 1. On the server machine
 
@@ -48,7 +52,7 @@ and writes `config/server.kubeconfig`. Then, as it prints:
 
 1. Open the ports in its firewall (PowerShell as administrator):
    ```powershell
-   netsh advfirewall firewall add rule name="MORFEO server" dir=in action=allow protocol=TCP localport=6443,7070,9090
+   netsh advfirewall firewall add rule name="MORFEO server" dir=in action=allow protocol=TCP localport=6443,7070,9090 remoteip=192.168.1.20
    ```
 2. Copy `config/server.kubeconfig` to the `config` folder of the lab on the clients machine. It is the key to that
    cluster: keep it out of git (it is in `.gitignore`) and out of public places.
@@ -70,7 +74,7 @@ split:
 Open port 5001 (the registry) in its firewall:
 
 ```powershell
-netsh advfirewall firewall add rule name="MORFEO registry" dir=in action=allow protocol=TCP localport=5001
+netsh advfirewall firewall add rule name="MORFEO registry" dir=in action=allow protocol=TCP localport=5001 remoteip=192.168.1.50
 ```
 
 Then as always:
@@ -81,6 +85,10 @@ Then as always:
 .\morfeo.cmd lab deploy bank-api   # builds here, pushes to the registry, deploys on the server machine
 .\morfeo.cmd lab stress morfeo-lab/scenarios/estres-vivo.jmx --auto --generators 1
 ```
+
+The live plan `morfeo-lab/scenarios/estres-vivo.jmx` is made with `morfeo jmeter --mode live` (TUTORIAL.md, stress section).
+`remoteip` keeps each rule to the other machine: the Kubernetes API, the application, Prometheus and the registry have
+no password, so nobody else on the network should reach them.
 
 `status` shows both clusters. `resources --app-* --db-*` are set here and applied by `deploy` on the server; the
 fit check of `resources` counts only the generators and the monitoring against this Docker.
