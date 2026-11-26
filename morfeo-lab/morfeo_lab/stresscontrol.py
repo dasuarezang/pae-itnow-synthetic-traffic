@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import brand
+from .console import warn
 from .errors import LabError
 from .kube import Kube, render
 from .paths import DEPLOY
@@ -229,6 +230,7 @@ class Keeper:
         self.restored = 0
         self.looks = 0
         self.tries, self.wait = 0, 0   # a stop not accepted yet: the next try after 1, 2, 4, then every 8 looks
+        self.manual_told = False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -254,6 +256,12 @@ class Keeper:
             self.seen = (st["global"], {int(r["index"]): r["multiplier"] for r in st["endpoints"] if r.get("multiplier")},
                          changes, st.get("auto"))
             auto = st.get("auto") or {}
+            if auto.get("outcome") == "manual" and not self.manual_told:
+                self.manual_told = True
+                level = (auto.get("detail") or {}).get("level", auto.get("level")) or 0
+                warn(f"The control panel was moved at {level:,.0f} users: the automatic staircase stopped there and "
+                     "the load is now set by hand. Stop ends the test (the steps so far are in the breaking-point "
+                     "report).")
             if self.outcome is None and auto.get("outcome") in OUTCOMES:
                 # only once the stop is accepted: before the scenario runs it is not yet, and a later look tries again
                 if self.wait > 0:

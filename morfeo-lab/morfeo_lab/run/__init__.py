@@ -7,23 +7,22 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from .. import report, state
+from .. import breaking, report, state, stresscontrol, topology
 from ..cluster import ensure_lab_images, tools_for
 from ..config import Target
 from ..console import dim, error, hint, info, kv, ok, step, table, warn
 from ..deploy import app_pods
 from ..errors import LabError
-from .. import breaking, stresscontrol
-from ..killswitch import Killed, clear_marker, killed
 from ..images import Images
-from ..kube import Kube
+from ..killswitch import Killed, clear_marker, killed
+from ..kube import Kube, kubes
 from ..paths import ROOT, rel
 from ..scenario import Scenario, choose_generators, load_scenario
 from ..shell import cmd_name, require_tools
 from ..units import ms, num, parse_duration, plural, slug
 from .execute import prometheus, run_scenario
-from .outputs import finalize, verdict_badge
 from .generators import GeneratorPod, in_parallel
+from .outputs import finalize, verdict_badge
 from .stop import BY_HAND, StopRequest, StopServer
 
 
@@ -60,8 +59,10 @@ def parse_properties(items: list[str]) -> dict[str, str]:
 def prepare(lab: dict, target: str | None) -> tuple[Kube, Target]:
     """The cluster is reachable and the right application is deployed."""
     require_tools(*tools_for(lab))
-    kube = Kube(lab)
+    app_kube, kube = kubes(lab)
     kube.require_cluster()
+    if app_kube is not kube:
+        app_kube.require_cluster()
     t = state.current_target(lab, target)
     deployed = state.load(lab).get("target_name")
     if deployed and deployed != t.name:
@@ -127,8 +128,11 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     """`stress`: a stress test regulated live (see `stress`): the plan's live section and the starting users."""
     kube, t = prepare(lab, target)
     seed = stresscontrol.seed_sql(t.postgres, stress["vivo"], t.name) if stress else None
-    if stress and stress.get("auto") and stress["auto"].get("max_p95_ms") is None:
-        stress["auto"]["max_p95_ms"] = (t.data.get("slo") or {}).get("p95_ms")   # the objective of the application
+    if stress and stress.get("auto"):
+        app_p95 = (t.data.get("slo") or {}).get("p95_ms")   # the objective of the application
+        stress["auto"]["app_p95_ms"] = app_p95              # the endpoints of the breaking-point report use it
+        if stress["auto"].get("max_p95_ms") is None:
+            stress["auto"]["max_p95_ms"] = app_p95
     files = expand_scenarios(refs)
     # validate everything BEFORE touching the cluster: fail fast
     scenarios: list[tuple[Scenario, dict | None]] = []
@@ -149,12 +153,13 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
         scenarios.append((s, base))
     if baseline and not any(b for _, b in scenarios):
         raise LabError(f"The baseline run was not found or has none of these scenarios: {baseline}")
-    if not kube.kout("get", "deployment/app", "-n", lab["namespaces"]["app"], "--ignore-not-found"):
+    app_kube = Kube(lab, topology.SERVER)
+    if not app_kube.kout("get", "deployment/app", "-n", lab["namespaces"]["app"], "--ignore-not-found"):
         raise LabError(f"The application '{t.name}' is not deployed.\nDeploy it with: {cmd_name()} deploy {t.name}")
     ensure_lab_images(Images(lab, kube), lab, quiet=True)   # images can disappear from the nodes under disk pressure
 
     run_id, run_dir = new_run_dir(lab, tag)
-    replicas = len(app_pods(kube, lab["namespaces"]["app"])) or t.replicas
+    replicas = len(app_pods(app_kube, lab["namespaces"]["app"])) or t.replicas
     n = len(files)
     step(f"Run {run_id}")
     kv("Application", f"{t.name} · {plural(replicas, 'replica', 'replicas')}")
@@ -190,6 +195,10 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                                  global_mult=stress["global"], endpoints=stress["endpoints"], threads=count * per)
                     kv("Users", f"up to {count * per:,} at once ({per:,} per generator x {count}); "
                                 f"x1 = {stresscontrol.users_x1(stress['vivo']):.2f} users")
+                    if stress.get("max_users") and count * per < stress["max_users"]:
+                        warn(f"--max-users {stress['max_users']:,} does not fit in the memory of {count} "
+                             f"generator{'s' if count != 1 else ''}: up to {count * per:,} users. Add --generators "
+                             "or give them more memory (resources --gen-memory).")
                     stresscontrol.configure(lab, kube, **panel, auto=stress.get("auto"))
 
                     def stop_at(auto, page=stop_page) -> bool:

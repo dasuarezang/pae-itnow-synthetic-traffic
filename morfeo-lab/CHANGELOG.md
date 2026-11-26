@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.7.0
+
+- **Two clusters on two machines** (`topology: split` in `config/lab.yaml`, guide in `docs/TWO-MACHINES.md`): the
+  server apart from the load, physically. The cluster of this machine keeps the generators, Grafana, the stress panel
+  and the buttons; the application and its database run in a cluster on a server machine, which
+  `up --side server --address <IP> --clients-address <IP>` creates there once, published on the network, writing the
+  access file `config/server.kubeconfig` to copy to this machine. Then every command runs here as before: `up` also
+  installs the Prometheus of the server and starts an image registry (`localhost:5001`) the server nodes pull from;
+  `deploy` pushes the application there; the generators send their requests to `http://<address>:7070`; logs, flame
+  graphs and the database reset go through the API of the server cluster. The Prometheus of the clients copies the
+  series of the server one (federation), so Grafana, the reports and the breaking-point analysis are unchanged.
+- **`doctor`** checks the server machine (API, Prometheus, application, clock, registry); **`status`** shows both
+  clusters; **`down`** and **`down --side server`** switch each side off; **`resources`** counts only the generators
+  and the monitoring against this Docker when the application is on the server machine.
+- `topology: single` (the default) is the lab as it was.
+
+### Fixes of the stress mode
+
+- **Requested users in a stress test** (Grafana and the results) are the users set on the control panel, not the
+  threads the plan file holds; the console says "users at once set on the stress control panel" instead of
+  "1,000 users".
+- **Taking over the staircase** (a slider or Focus on the panel) is said in the terminal: the staircase stops there
+  and the load stays as set by hand until Stop.
+- **The breaking-point report** compares every endpoint with the p95 objective of the application (and says which
+  objective it used), not with the break criterion of the staircase, which may be set very high to break only on
+  errors. When the generators are the limit, the verdict says which criteria the server met instead of "still
+  healthy".
+- `stress --max-users` larger than what fits in the generators is said, not cut silently.
+- `morfeo jmeter --mode live --requests` no longer warns that there are no identified clients (in live mode the CSV
+  gives the clients per hour).
+
+### Safety of the two machines
+
+- The firewall rules `up --side server` prints (and the guide) open the ports only to the other machine (`remoteip`):
+  the Kubernetes API, the application, Prometheus and the registry have no password.
+- Prometheus no longer accepts `/-/quit` or `/-/reload` from the network (`--web.enable-lifecycle` removed: the lab
+  never used it).
+- The federated series of the server end when they end there (`track_timestamps_staleness`): a restarted pod of the
+  application no longer counts twice for 5 minutes.
+- The checks of the server machine never go through a proxy of this machine; `up --side server` refuses a cluster
+  created for another address instead of writing an access file that cannot work; `doctor` does not report port 7070
+  as busy on the clients machine of a split lab.
+
+After updating, run `up` once: the stress control panel and Prometheus take their new configuration.
+
 ## 1.6.1
 
 - **The MORFEO logo** (`deploy/brand/logo.svg`, the project logo redrawn as a vector) on the pages of the lab: the

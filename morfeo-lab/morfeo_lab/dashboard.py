@@ -35,6 +35,10 @@ from .units import parse_cpu, parse_memory
 
 DS = {"type": "prometheus", "uid": "morfeo-prom"}
 S = 'run=~"$run",scenario=~"$scenario"'                  # selected runs and scenarios
+# The users the test asks for now: in a stress test, those set on its control panel (sessions and dedicated users);
+# otherwise those of the plan
+REQUESTED_USERS = (f"(sum(max by (endpoint) (morfeo_stress_multiplier{{{S}}})) "
+                   f"or sum(morfeo_planned_users{{{S}}}))")
 E = f'{S},stage="main",endpoint=~"$endpoint"'          # ... of the load stage, and endpoints
 FAIL = 'result=~"server_5xx|network|assertion"'
 CAD = "1m"                  # cAdvisor samples every 10-15 s: rate window for container metrics
@@ -388,7 +392,7 @@ def build(ns_app: str, prometheus_url: str, stop_url: str = "http://localhost:70
     L.line([
         ts("Requested and actual load",
            [target(f"sum(morfeo_active_threads{{{S}}})", "users", "A"),
-            target(f"sum(morfeo_planned_users{{{S}}}) > 0", "requested users", "B"),
+            target(f"{REQUESTED_USERS} > 0", "requested users", "B"),
             target(rate_req(), "requests/s", "C"),
             target(f"sum(morfeo_planned_rps{{{S}}}) > 0", "requested requests/s", "D"),
             target(f"sum(morfeo_planned_arrivals{{{S}}}) > 0", "requested arrivals/s", "E")],
@@ -549,7 +553,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
     L.line([
         stat("Virtual users now", running(f"sum(morfeo_active_threads{{{S}}})"), "short", w=5, decimals=0,
              color="blue"),
-        stat("Requested users now", running(f"sum(morfeo_planned_users{{{S}}})"), "short", w=5, decimals=0,
+        stat("Requested users now", running(REQUESTED_USERS), "short", w=5, decimals=0,
              color="blue"),
         stat("Requests sent/s now", running(rate_req(window=NOW)), "reqps", w=5, decimals=1, color=C_OK),
         stat("Requested rate now",
@@ -578,7 +582,7 @@ def build_jmeter(ns_generators: str, prometheus_url: str, generator_cpu: float, 
     L.line([
         ts("Virtual users: requested and active",
            [target(f"sum(morfeo_active_threads{{{S}}})", "active", "A"),
-            target(f"sum(morfeo_planned_users{{{S}}}) > 0", "requested", "B")],
+            target(f"{REQUESTED_USERS} > 0", "requested", "B")],
            "short", w=12, decimals=0, axis_label="users", legend_calcs=["max"],
            overrides=[colored("active", "blue"), dashed("requested", "blue")]),
         ts("Requests sent per second: requested and actual",

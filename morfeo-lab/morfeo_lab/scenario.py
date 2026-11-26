@@ -55,6 +55,8 @@ class Scenario:
 
 def load_text(info: dict) -> str:
     """What the plan asks for, per thread group: '50 users', '300 req/s with 150 users', '200 arrivals/s'."""
+    if info.get("live"):   # a stress test: the plan has one thread per user it may hold, the panel sets how many
+        return "users at once set on the stress control panel"
     parts = []
     for g in (x for x in info["thread_groups"] if x["role"] == "main"):
         if g["model"] == "open":

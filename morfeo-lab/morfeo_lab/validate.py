@@ -6,7 +6,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from . import __version__, state
+from . import __version__, state, topology
 from .config import SERVICE, Target, load_target
 from .console import bold, dim, error, info, ok, step, table, warn
 from .errors import LabError
@@ -57,6 +57,15 @@ def _describe(s: Scenario, generators: int, why: str, notes: list[str]) -> dict:
             "warnings": notes}
 
 
+def _app_url(lab: dict, app: Target | None, port: int) -> str:
+    """The address the generators would use: the service in the cluster, or the server machine (topology: split,
+    when its address is set; without it the plan is checked all the same)."""
+    if topology.split(lab) and topology.server_cfg(lab).get("address"):
+        return topology.target_url(lab, app) if app else topology.app_url(lab, port=port)
+    ns = lab["namespaces"]["app"]
+    return app.url(ns) if app else f"http://{SERVICE}.{ns}.svc.cluster.local:{port}"
+
+
 def validate(lab: dict, refs: list[str], *, target: str | None, generators: int | None, show: bool,
              as_json: bool) -> int:
     if generators is not None and generators < 1:
@@ -66,7 +75,7 @@ def validate(lab: dict, refs: list[str], *, target: str | None, generators: int 
     files = expand_scenarios(refs)
     app = _application(lab, target)
     port = app.port if app else DEFAULT_PORT
-    app_url = app.url(lab["namespaces"]["app"]) if app else f"http://{SERVICE}.{lab['namespaces']['app']}.svc.cluster.local:{port}"
+    app_url = _app_url(lab, app, port)
     step(f"Validating {plural(len(files), 'plan', 'plans')}" + (f" · objectives of '{app.name}'" if app else ""))
     bad = 0
     for f in files:
@@ -136,8 +145,7 @@ def _validate_json(lab: dict, refs: list[str], target: str | None, generators: i
     except LabError as e:
         print(json.dumps({**head, "valid": False, "errors": [str(e)], "scenarios": []}, indent=2, ensure_ascii=False))
         return 1
-    ns = lab["namespaces"]["app"]
-    app_url = app.url(ns) if app else f"http://{SERVICE}.{ns}.svc.cluster.local:{DEFAULT_PORT}"
+    app_url = _app_url(lab, app, DEFAULT_PORT)
     records, bad = [], 0
     for f in files:
         rec: dict = {"file": str(f), "valid": True, "errors": []}

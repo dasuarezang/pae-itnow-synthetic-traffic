@@ -153,7 +153,8 @@ class Control:
                              "have at once: start lower, or use more --generators")
         # step_started stays empty until the first requests arrive; held_s counts the seconds with figures
         return {"target": target, "start": start, "step": step, "hold_s": hold, "max_error_pct": max_error,
-                "max_p95_ms": None if p95 is None else float(p95), "active": True, "paused": False, "level": start,
+                "max_p95_ms": None if p95 is None else float(p95),
+                "app_p95_ms": None if a.get("app_p95_ms") is None else float(a["app_p95_ms"]), "active": True, "paused": False, "level": start,
                 "step_started": None, "held_s": 0.0, "tick_at": None, "steps": [], "outcome": None, "detail": None,
                 "breach_since": None, "last": None, "stopping": False}
 

@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import profiling, state
+from . import profiling, state, topology
 from .cluster import ensure_lab_images, tools_for
 from .config import Target, dependency_env
 from .console import dim, hint, kv, ok, step, task, warn
@@ -52,10 +52,17 @@ def logs_layout(t: Target) -> tuple[str | None, dict[str, str]]:
     return logs_dir, readers
 
 
+def server_kube(lab: dict) -> Kube:
+    """The cluster of the application: the server cluster with topology: split, else the only one."""
+    return Kube(lab, topology.SERVER)
+
+
 def deploy(lab: dict, t: Target, *, restart: bool = False):
     require_tools(*tools_for(lab))
-    kube = Kube(lab)
+    kube = server_kube(lab)
     kube.require_cluster()
+    if kube.split:
+        topology.ensure_registry(lab)
     images = Images(lab, kube)
     ns = lab["namespaces"]["app"]
     mon = lab["monitoring"]
@@ -114,7 +121,7 @@ def deploy(lab: dict, t: Target, *, restart: bool = False):
                           logs_dir=logs_dir, tools=bool(logs_dir) or with_profiler, jmx=jmx, profiling=with_profiler,
                           agents_image=images.ref(agents_image()), java_tool_options=options,
                           node_selector=kube.node_selector("app"), config_hash=config_hash,
-                          nodeport=kube.provider == "kind"))
+                          nodeport=kube.provider in ("kind", "remote")))
 
     apply(profile)
     if restart:
@@ -142,11 +149,15 @@ def deploy(lab: dict, t: Target, *, restart: bool = False):
                                    if profile else None)})
 
     step("Application deployed")
-    kv("In the cluster", t.url(ns), width=18)
+    if kube.split:
+        kv("Server machine", topology.address(lab), width=18)
+        kv("Generators use", topology.target_url(lab, t), width=18)
+    else:
+        kv("In the cluster", t.url(ns), width=18)
     if profile:
         kv("Profiling", f"{profiling.EVENT_TEXT[lab['monitoring']['profiling']['event']]} "
                         "(a flame graph for every scenario)", width=18)
-    if kube.provider == "kind":
+    if kube.provider == "kind" and not kube.split:
         kv("From this machine", f"http://localhost:{lab['cluster']['ports']['app']}", width=18)
     hint(f"Next step: {cmd_name()} validate <plan.jmx>, then {cmd_name()} run <plan.jmx>")
 
@@ -245,11 +256,11 @@ def reset_data(lab: dict, t: Target, extra_sql: str | None = None, reset: bool =
     pg = t.postgres
     if not pg or (not pg.get("_reset_sql_path") and not extra_sql):
         return False
-    kube = Kube(lab)
     parts = [Path(pg["_reset_sql_path"]).read_text(encoding="utf-8")] if reset and pg.get("_reset_sql_path") else []
     sql = "\n".join([*parts, *([extra_sql] if extra_sql else [])])
     what = " and ".join([*([Path(pg["_reset_sql_path"]).name] if parts else []),
                          *(["the accounts of the stress plan"] if extra_sql else [])])
+    kube = server_kube(lab)
     res = None
     for _ in range(10):   # the database pod may still be starting
         res = run(kube.k("exec", "-i", "-n", lab["namespaces"]["app"], "deployment/postgres", "--", "psql", "-v",
@@ -267,7 +278,7 @@ def reset_data(lab: dict, t: Target, extra_sql: str | None = None, reset: bool =
 
 def restart_app(lab: dict, t: Target):
     """A fresh JVM with an empty in-memory state: makes runs comparable with each other."""
-    kube = Kube(lab)
+    kube = server_kube(lab)
     kube.kubectl("rollout", "restart", "deployment/app", "-n", lab["namespaces"]["app"], capture=True, quiet=True)
     time.sleep(2)
     wait_ready(kube, lab["namespaces"]["app"], t)

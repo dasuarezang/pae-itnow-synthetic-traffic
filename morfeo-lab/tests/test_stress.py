@@ -264,6 +264,17 @@ class Keeper(unittest.TestCase):
         self.assertEqual((kw["global_mult"], kw["endpoints"], kw["changes"], kw["run_id"]), (300.0, {1: 50.0}, history, "r1"))
         self.assertEqual(k.restored, 1)
 
+    def test_a_person_taking_over_the_staircase_is_told_once(self):
+        cfg = dict(vivo=VIVO, run_id="r1", scenario="s", mode="manual", global_mult=1.0, endpoints={}, threads=1000)
+        st = {"configured": True, "running": True, "run": "r1", "global": 300.0, "endpoints": [],
+              "auto": {"outcome": "manual", "level": 4000, "detail": {"level": 4000}}}
+        with mock.patch.object(stresscontrol, "status", return_value=st),                 mock.patch.object(stresscontrol, "warn") as warned:
+            k = stresscontrol.Keeper(LAB, mock.Mock(), **cfg)
+            k.check()
+            k.check()
+        warned.assert_called_once()
+        self.assertIn("4,000 users", warned.call_args[0][0])
+
 
 class Guards(unittest.TestCase):
     def test_run_refuses_a_stress_plan(self):
@@ -297,6 +308,16 @@ class Grafana(unittest.TestCase):
         jm = json.loads(files["injected-load.json"])
         exprs = [t["expr"] for p in jm["panels"] for t in p.get("targets", [])]
         self.assertTrue(any("morfeo_stress_multiplier" in e for e in exprs))
+        # the users asked for: those of the panel in a stress test, else those of the plan
+        stats = [p for f in files.values() for p in json.loads(f)["panels"] if p.get("title") == "Requested users now"]
+        self.assertTrue(stats)
+        for stat in stats:
+            self.assertIn("morfeo_stress_multiplier", stat["targets"][0]["expr"])
+            self.assertIn("or sum(morfeo_planned_users", stat["targets"][0]["expr"])
+
+    def test_the_load_of_a_stress_test_is_the_panel(self):
+        from morfeo_lab.scenario import load_text
+        self.assertEqual(load_text({"live": True, "thread_groups": []}), "users at once set on the stress control panel")
 
 
 if __name__ == "__main__":

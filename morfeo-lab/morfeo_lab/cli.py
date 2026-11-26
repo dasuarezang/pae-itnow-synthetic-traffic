@@ -25,9 +25,11 @@ Usage: {cmd} <command> [options]
 Lab
   doctor                       check this machine and print the next step
   up                           create or update the lab (cluster, images, Prometheus, Grafana)
+  up --side server             two machines (topology: split): the server cluster, run on the server machine
   status                       show the cluster, the application and the generators
   dashboard                    forward Grafana, Prometheus and the application to localhost
   down [--destroy]             remove the application and the generators, or the whole lab
+                               (--side server on the server machine of a split lab)
   resources                    show or set the CPU and memory of the application, the generators and Docker
   bundle [--arch amd64,arm64]  every image and the code in a folder, for machines without the internet
 
@@ -87,6 +89,11 @@ def cmd_doctor(lab, args):
 
 
 def cmd_up(lab, args):
+    if args.side == "server":
+        return cluster.up_server(lab, args.address, args.clients_address)
+    if args.address or args.clients_address:
+        raise LabError("--address and --clients-address go with --side server (on the server machine); on this "
+                       "machine the address of the server is split.server.address in config/lab.yaml")
     cluster.up(lab)
 
 
@@ -248,7 +255,7 @@ def cmd_dashboard(lab, args):
 
 
 def cmd_down(lab, args):
-    cluster.down(lab, args.destroy)
+    cluster.down(lab, args.destroy, args.side)
 
 
 def cmd_resources(lab, args):
@@ -269,7 +276,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True, title="commands", metavar="<command>", parser_class=_Parser)
 
     sub.add_parser("doctor", help="check this machine").set_defaults(fn=cmd_doctor)
-    sub.add_parser("up", help="create or update the lab").set_defaults(fn=cmd_up)
+    u = sub.add_parser("up", help="create or update the lab")
+    u.add_argument("--side", choices=["server"],
+                   help="topology split: create the server cluster (run it on the server machine)")
+    u.add_argument("--address", metavar="IP",
+                   help="--side server: the address of this machine as the clients machine reaches it")
+    u.add_argument("--clients-address", metavar="IP",
+                   help="--side server: the address of the clients machine (its registry has the images)")
+    u.set_defaults(fn=cmd_up)
 
     d = sub.add_parser("deploy", help="deploy an application")
     d.add_argument("application", help="name (targets/<name>.yaml) or path of the application file")
@@ -364,6 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
                    ).set_defaults(fn=cmd_dashboard)
     dn = sub.add_parser("down", help="remove the application and the generators (or the whole lab)")
     dn.add_argument("--destroy", action="store_true", help="delete the kind cluster (or the lab namespaces)")
+    dn.add_argument("--side", choices=["server"], help="topology split: the server cluster (on the server machine)")
     dn.set_defaults(fn=cmd_down)
 
     rs = sub.add_parser(

@@ -201,8 +201,11 @@ def build_plan_file(
     profile = load_json(profile_path)
     endpoints_doc = load_json(endpoints_path)
     extra: list[str] = []
-    users = load_user_pool(requests_path, opts.pool_size, extra) if requests_path else None
-    if requests_path and users is None:
+    # en vivo, requests.csv da los clientes por hora (live.py) y el pool de cuentas lo siembra el lab: no hay usuarios
+    # de los logs que cargar
+    pool_from_logs = requests_path is not None and opts.mode != "live"
+    users = load_user_pool(requests_path, opts.pool_size, extra) if pool_from_logs else None
+    if pool_from_logs and users is None:
         extra.append(f"{requests_path}: no hay clientes identificados; se usa un pool inventado")
     plan = convert(profile, endpoints_doc, opts, users)
     out.write_bytes(plan.xml)

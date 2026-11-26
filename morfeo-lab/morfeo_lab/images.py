@@ -7,6 +7,9 @@ Images are built locally and reach the cluster through an *image loader*:
   k3s       `docker save | k3s ctr images import -` (k3s on this machine)
   registry  `docker push <registry>/...` (any real cluster)
 
+With `topology: split` the server cluster always uses the registry the lab runs on the clients machine
+(topology.py): it is on another machine, so nothing can be loaded into it directly.
+
 The tag of an image is a hash of its content: a changed Dockerfile, plugin list or JAR gives a new image, and when
 nothing changed nothing is rebuilt.
 """
@@ -20,6 +23,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import topology
 from .config import Target
 from .console import task, warn
 from .errors import LabError
@@ -92,11 +96,16 @@ class Images:
     def __init__(self, lab: dict, kube: Kube):
         self.lab, self.kube = lab, kube
         self._loader: str | None = None
+        self.remote = kube.split and kube.side == topology.SERVER and kube.provider == "remote"
+        self.registry = topology.registry_push_host(lab) if self.remote else lab["cluster"].get("registry")
 
     # ------------------------------------------------------------ the loader
     @property
     def loader(self) -> str:
         if self._loader:
+            return self._loader
+        if self.remote:
+            self._loader = "registry"
             return self._loader
         mode = self.lab["cluster"]["image_loader"]
         if mode == "auto":
@@ -124,7 +133,7 @@ class Images:
 
     def ref(self, image: str) -> str:
         """The name the cluster must use for a locally built image."""
-        registry = self.lab["cluster"].get("registry")
+        registry = self.registry
         if self.loader == "registry" and "/" in image and not image.startswith(registry):
             return f"{registry.rstrip('/')}/{image}"
         return image
@@ -154,6 +163,8 @@ class Images:
             return any(_same_image(r, image) for r in out(["k3s", "ctr", "images", "ls", "-q"], check=False).splitlines())
         if mode == "minikube":
             return any(_same_image(r, image) for r in out(["minikube", "image", "ls"], check=False).splitlines())
+        if self.remote:
+            return topology.in_registry(self.lab, image)
         return run(["docker", "manifest", "inspect", self.ref(image)], check=False, capture=True, quiet=True,
                    timeout=60).returncode == 0
 
@@ -217,7 +228,10 @@ class Images:
             return
         what = name or f"image {image}"
         lower = what if what[1:2].isupper() else what[0].lower() + what[1:]   # 'JMX ...' stays as it is
-        with task(f"Loading {lower} into the cluster", done=f"{what[0].upper() + what[1:]} loaded into the cluster"):
+        where = f"the {self.kube.side} cluster" if self.kube.split else "the cluster"
+        verb = "Sending" if self.remote else "Loading"
+        with task(f"{verb} {lower} {'to' if self.remote else 'into'} {where}",
+                  done=f"{what[0].upper() + what[1:]} {'sent to' if self.remote else 'loaded into'} {where}"):
             self._load(image, mode)
 
     def _load(self, image: str, mode: str):
@@ -233,7 +247,11 @@ class Images:
         else:
             ref = self.ref(image)
             run(["docker", "tag", image, ref], capture=True, quiet=True)
-            run(["docker", "push", ref], capture=True, quiet=True, timeout=1800)
+            res = run(["docker", "push", ref], capture=True, quiet=True, timeout=1800, check=False)
+            if res.returncode != 0:
+                raise LabError(f"Could not push {ref}:\n{(res.stderr or res.stdout or '').strip()[-400:]}"
+                               + (f"\nIs the image registry running? {topology.REGISTRY_CONTAINER} (up starts it)"
+                                  if self.remote else ""))
 
     def _import_into_kind_nodes(self, image: str, first_error: str):
         """With the containerd image store, `docker save` writes the index of every platform of a public image but

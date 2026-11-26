@@ -1,5 +1,7 @@
 # Monitoring for the lab: Prometheus (metrics store) and Grafana (live view and history).
 # Lean on purpose: two Deployments, no operators, no Helm; it fits on a laptop.
+# side: all (one cluster) · server (topology split: Prometheus of the application, no Grafana) · clients (topology
+# split: Prometheus of the generators that also copies every series of the server one, and Grafana)
 # ---------------------------------------------------------------- Prometheus RBAC
 apiVersion: v1
 kind: ServiceAccount
@@ -29,6 +31,10 @@ data:
     global:
       scrape_interval: {{ mon.scrape_interval }}
       evaluation_interval: {{ mon.scrape_interval }}
+{%- if side|default("all") == "server" %}
+      # the clients copy these series: the label tells which cluster measured them
+      external_labels: { morfeo_cluster: server }
+{%- endif %}
     rule_files: [/etc/prometheus/alerts.yml]
     scrape_configs:
       # The load generators (live JMeter metrics), the application under test (JVM metrics) and the emergency
@@ -36,7 +42,13 @@ data:
       - job_name: morfeo-pods
         kubernetes_sd_configs:
           - role: pod
+{%- if side|default("all") == "server" %}
+            namespaces: { names: [ {{ ns.app }}, {{ ns.monitoring }} ] }
+{%- elif side|default("all") == "clients" %}
+            namespaces: { names: [ {{ ns.generators }}, {{ ns.monitoring }} ] }
+{%- else %}
             namespaces: { names: [ {{ ns.app }}, {{ ns.generators }}, {{ ns.monitoring }} ] }
+{%- endif %}
         relabel_configs:
           - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
             action: keep
@@ -72,6 +84,22 @@ data:
           - source_labels: [__name__]
             action: keep
             regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|cpu_cfs_throttled_periods_total|cpu_cfs_periods_total|network_receive_bytes_total|network_transmit_bytes_total|spec_cpu_quota|spec_memory_limit_bytes|oom_events_total)
+{%- if federate|default("") %}
+      # The Prometheus of the server cluster, on the server machine: every series it has (the application, the JVM,
+      # the database and the server nodes) is copied here with its own labels and timestamps, so Grafana, the
+      # reports and the analyses read one Prometheus. Its alerts are evaluated here again, not copied.
+      - job_name: morfeo-server
+        honor_labels: true
+        # federated samples carry their own timestamps: without this, a series that ends on the server (a restarted
+        # pod) would still count here for the 5 min lookback
+        track_timestamps_staleness: true
+        metrics_path: /federate
+        params:
+          "match[]": ['{__name__=~".+", __name__!~"ALERTS.*"}']
+        static_configs:
+          - targets: ["{{ federate }}"]
+            labels: { morfeo_cluster: server }
+{%- endif %}
   # Alerts: listed on the Prometheus "Alerts" page and drawn on the Grafana timeline.
   # There is no Alertmanager: they inform, they do not notify anyone.
   alerts.yml: |
@@ -194,7 +222,6 @@ spec:
             - --storage.tsdb.path=/prometheus
             - --storage.tsdb.retention.time={{ mon.retention }}
             - --storage.tsdb.retention.size={{ mon.retention_size }}
-            - --web.enable-lifecycle
             - --web.page-title=MORFEO · Prometheus
           ports: [ { containerPort: 9090 } ]
           resources:
@@ -220,7 +247,7 @@ spec:
   selector: { app: prometheus }
   ports: [ { port: 9090, targetPort: 9090, nodePort: 30090 } ]
 # ---------------------------------------------------------------- Grafana
-{%- if mon.grafana %}
+{%- if mon.grafana and side|default("all") != "server" %}
 ---
 apiVersion: v1
 kind: ConfigMap

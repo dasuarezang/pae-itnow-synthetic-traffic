@@ -18,6 +18,19 @@ file only restates them with comments), so a file can contain just the options y
 | `registry` | – | Required with `image_loader: registry` (for example `localhost:5001`). |
 | `ports` | grafana 3000, prometheus 9090, app 7070, stop 7071 | Ports on `localhost` published by kind; `stop` is the stop page `run` serves while a test runs. |
 
+## `topology` and `split`
+
+`topology: single` (default) runs everything in the cluster above. `topology: split` runs the application and its
+database in a second kind cluster on a server machine: [TWO-MACHINES.md](TWO-MACHINES.md).
+
+| Option | Default | |
+|---|---|---|
+| `split.server.address` | – | IP of the server machine as this machine reaches it; `host.docker.internal` tries both clusters on one machine. |
+| `split.server.kubeconfig` | `config/server.kubeconfig` | The access file `up --side server` writes on the server machine, copied here. |
+| `split.server.name` | `morfeo-server` | Name of the server kind cluster (different from `cluster.name`). |
+| `split.server.ports` | api 6443, app 7070, prometheus 9090 | Ports the server machine publishes on its network: open them in its firewall. |
+| `split.registry.port` | `5001` | Port of the image registry on this machine, which the server nodes pull from. |
+
 ## `namespaces`
 `app`, `generators`, `monitoring` (defaults `morfeo-app`, `morfeo-generators`, `morfeo-monitoring`).
 
