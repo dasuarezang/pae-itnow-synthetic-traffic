@@ -16,6 +16,21 @@
   and the monitoring against this Docker when the application is on the server machine.
 - `topology: single` (the default) is the lab as it was.
 
+### Fixes of the stress mode
+
+- **Requested users in a stress test** (Grafana and the results) are the users set on the control panel, not the
+  threads the plan file holds; the console says "users at once set on the stress control panel" instead of
+  "1,000 users".
+- **Taking over the staircase** (a slider or Focus on the panel) is said in the terminal: the staircase stops there
+  and the load stays as set by hand until Stop.
+- **The breaking-point report** compares every endpoint with the p95 objective of the application (and says which
+  objective it used), not with the break criterion of the staircase, which may be set very high to break only on
+  errors. When the generators are the limit, the verdict says which criteria the server met instead of "still
+  healthy".
+- `stress --max-users` larger than what fits in the generators is said, not cut silently.
+- `morfeo jmeter --mode live --requests` no longer warns that there are no identified clients (in live mode the CSV
+  gives the clients per hour).
+
 ## 1.6.1
 
 - **The MORFEO logo** (`deploy/brand/logo.svg`, the project logo redrawn as a vector) on the pages of the lab: the

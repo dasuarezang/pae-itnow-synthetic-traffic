@@ -407,6 +407,29 @@ class Report(unittest.TestCase):
             self.assertTrue((folder / "breaking-point.json").exists())
 
 
+    def test_the_generator_limit_says_which_criteria_the_server_met(self):
+        report = {"outcome": "generator_limit", "detail": {"level": 17000, "users_needed": 18000, "threads": 17328},
+                  "criteria": {"max_error_pct": 5.0, "max_p95_ms": 60000.0}, "first_saturated": None,
+                  "generator_first": False, "endpoints": None}
+        v = breaking.verdict(report)
+        self.assertIn("server errors up to 5 % and p95 up to 60,000 ms", v)
+        self.assertIn("not the same as meeting the objectives", v)
+        self.assertNotIn("still healthy", v)
+
+    def test_the_endpoints_use_the_objective_of_the_application(self):
+        # the staircase breaks only on errors (--max-p95-ms very high): the endpoints still compare with the objective
+        rows = ["timeStamp,elapsed,label,responseCode,success,threadName,allThreads"]
+        rows += [f"{(1000 + i * 0.5) * 1000:.0f},500,GET /a,200,true,estrés en vivo 1-{i},10" for i in range(100)]
+        steps = [{"level": 10, "start": 1000, "end": 1060}]
+        auto = {"outcome": "stopped", "level": 10, "steps": steps, "max_p95_ms": 60000, "app_p95_ms": 300}
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "raw" / "generator-0"
+            raw.mkdir(parents=True)
+            (raw / "kpi.jtl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+            ep = breaking.endpoint_steps(Path(tmp) / "raw", steps, auto, [])
+        self.assertEqual((ep["objective_ms"], ep["objective_from"]), (300.0, "application"))
+        self.assertEqual(ep["first_over"]["endpoint"], "GET /a")
+
     def test_which_endpoints_give_way_first(self):
         # two steps of 60 s and a break: /a stays fast; /b is fine at the first step, over 300 ms at the second, and
         # with server errors at the break

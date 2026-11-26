@@ -128,8 +128,11 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
     """`stress`: a stress test regulated live (see `stress`): the plan's live section and the starting users."""
     kube, t = prepare(lab, target)
     seed = stresscontrol.seed_sql(t.postgres, stress["vivo"], t.name) if stress else None
-    if stress and stress.get("auto") and stress["auto"].get("max_p95_ms") is None:
-        stress["auto"]["max_p95_ms"] = (t.data.get("slo") or {}).get("p95_ms")   # the objective of the application
+    if stress and stress.get("auto"):
+        app_p95 = (t.data.get("slo") or {}).get("p95_ms")   # the objective of the application
+        stress["auto"]["app_p95_ms"] = app_p95              # the endpoints of the breaking-point report use it
+        if stress["auto"].get("max_p95_ms") is None:
+            stress["auto"]["max_p95_ms"] = app_p95
     files = expand_scenarios(refs)
     # validate everything BEFORE touching the cluster: fail fast
     scenarios: list[tuple[Scenario, dict | None]] = []
@@ -192,6 +195,10 @@ def run(lab: dict, refs: list[str], *, target: str | None, generators: int | Non
                                  global_mult=stress["global"], endpoints=stress["endpoints"], threads=count * per)
                     kv("Users", f"up to {count * per:,} at once ({per:,} per generator x {count}); "
                                 f"x1 = {stresscontrol.users_x1(stress['vivo']):.2f} users")
+                    if stress.get("max_users") and count * per < stress["max_users"]:
+                        warn(f"--max-users {stress['max_users']:,} does not fit in the memory of {count} "
+                             f"generator{'s' if count != 1 else ''}: up to {count * per:,} users. Add --generators "
+                             "or give them more memory (resources --gen-memory).")
                     stresscontrol.configure(lab, kube, **panel, auto=stress.get("auto"))
 
                     def stop_at(auto, page=stop_page) -> bool:

@@ -178,3 +178,16 @@ def test_jmeter_the_live_test_ends_on_time(tmp_path):
     t0 = time.monotonic()
     _, rows, _ = run_jmeter(tmp_path, plan.xml, "-Jstress_global=10")
     assert rows and time.monotonic() - t0 < 4 + 20   # JMeter's start and stop, not a whole think time per user
+
+
+def test_live_with_requests_does_not_say_there_are_no_clients(tmp_path, capsys):
+    # in live mode requests.csv gives the clients per hour; the pool of accounts is seeded by the lab
+    import json
+    profile, endpoints, out = tmp_path / "p.json", tmp_path / "e.json", tmp_path / "live.jmx"
+    profile.write_text(json.dumps(bank_profile()), encoding="utf-8")
+    endpoints.write_text(json.dumps(bank_endpoints()), encoding="utf-8")
+    csv_path = tmp_path / "requests.csv"
+    csv_path.write_text("session_id,client_id,seq,ts_start,ts_end,method,path\n"
+                        "s1,a,0,2026-09-23T10:01:00Z,2026-09-23T10:01:01Z,GET,/api/saldo/{id}\n", encoding="utf-8")
+    assert jmeter_main([str(profile), str(endpoints), "--mode", "live", "--requests", str(csv_path), "-o", str(out)]) == 0
+    assert "no hay clientes identificados" not in capsys.readouterr().err

@@ -141,6 +141,10 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
     out_dir = run_dir / s.slug
     slo = t.data["slo"]
     scenario_info = s.info()
+    live = "live_threads" in properties   # a stress test: the users come from the control panel, not from the plan
+    if live:
+        scenario_info["live"] = True
+    timeline = [{**r, "users": 0} if live else r for r in s.plan.timeline(1.0)]
     planned = s.plan.planned_duration
     max_duration = parse_duration(gen_cfg["max_duration"])
 
@@ -195,7 +199,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
                 fh.write("".join(f"{k}={v}\n" for k, v in properties.items()))
         (bundle / "morfeo-meta.json").write_text(json.dumps({
             "plan": [[r["t"], round(r["users"], 2), round(r["rps"], 3), round(r["arrivals"], 3)]
-                     for r in s.plan.timeline(1.0)],
+                     for r in timeline],
             "stages": {g.name: g.role for g in s.plan.groups},
             "slo": {k: slo.get(k) for k in ("p95_ms", "p99_ms", "error_rate_pct")}}), encoding="utf-8")
 
@@ -323,7 +327,7 @@ def run_scenario(lab: dict, t: Target, s: Scenario, run_dir: Path, run_id: str, 
 
     meta = {
         "run_id": run_id, "started_at": iso(started_at.timestamp()), "wall_clock_s": round(t_end - t_start, 1),
-        "interrupted": stop is not None and stop.by != "time_limit", "stop": asdict(stop) if stop else None, "scenario": scenario_info, "timeline": s.plan.timeline(1.0),
+        "interrupted": stop is not None and stop.by != "time_limit", "stop": asdict(stop) if stop else None, "scenario": scenario_info, "timeline": timeline,
         "stages": {g.name: g.role for g in s.plan.groups},
         "labels": {"keys": s.label_keys, "methods": s.label_methods},
         "application": {"name": t.name, "description": t.data["description"], "replicas": changes["replicas"] or t.replicas,

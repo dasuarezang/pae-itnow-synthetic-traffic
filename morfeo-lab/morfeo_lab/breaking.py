@@ -97,7 +97,11 @@ def endpoint_steps(raw: Path, steps: list[dict], auto: dict | None, changes: lis
     df = df[df["stage"] == "main"] if len(df) else df
     if not len(df):
         return None
-    objective = float((auto or {}).get("max_p95_ms") or DEFAULT_P95_MS)
+    # the objective of the application, not the break criterion of the staircase (which may be set very high to break
+    # only on errors); without either, DEFAULT_P95_MS
+    a = auto or {}
+    source = "application" if a.get("app_p95_ms") else ("staircase" if a.get("max_p95_ms") else "default")
+    objective = float(a.get("app_p95_ms") or a.get("max_p95_ms") or DEFAULT_P95_MS)
     windows = [(f"{s['level']:,.0f} users", s["start"], s["end"]) for s in steps]
     d = (auto or {}).get("detail") or {}
     if (auto or {}).get("outcome") == "break" and d.get("at"):
@@ -127,7 +131,7 @@ def endpoint_steps(raw: Path, steps: list[dict], auto: dict | None, changes: lis
             p95, n = max(over)
             first = {"endpoint": n, "window": label, "p95_ms": p95}
             break
-    return {"objective_ms": objective, "windows": [w[0] for w in windows], "order": order, "table": table,
+    return {"objective_ms": objective, "objective_from": source, "windows": [w[0] for w in windows], "order": order, "table": table,
             "slowest": {"endpoint": order[0], "window": windows[-1][0], **last[order[0]]} if order and last[order[0]]
             else None, "first_over": first}
 
@@ -201,8 +205,13 @@ def verdict(report: dict) -> str:
                 + f": {break_cause(d)}"
                 + (f"; last healthy step {healthy:,.0f} users" if healthy is not None else "") + "." + where)
     if report["outcome"] == "generator_limit":
-        return (f"The load generators were the limit: the server was still healthy with {d.get('level', 0):,.0f} users, and "
-                f"the next step needs {d.get('users_needed') or 0:,.0f} users at once for {d.get('threads') or 0:,} "
+        crit = report.get("criteria") or {}
+        rules = [f"server errors up to {crit['max_error_pct']:g} %" if crit.get("max_error_pct") is not None else "",
+                 f"p95 up to {crit['max_p95_ms']:,.0f} ms" if crit.get("max_p95_ms") is not None else ""]
+        rules = " and ".join(r for r in rules if r)
+        return (f"The load generators were the limit: with {d.get('level', 0):,.0f} users the server still met the "
+                f"break criteria of the staircase{f' ({rules})' if rules else ''}, which is not the same as meeting "
+                f"the objectives of the application; the next step needs {d.get('users_needed') or 0:,.0f} users at once for {d.get('threads') or 0:,} "
                 "threads. Run again with more --generators to find the breaking point." + where)
     if report["outcome"] == "manual":
         return "The load was set by hand on the control panel." + where
@@ -242,6 +251,9 @@ def page(report: dict) -> str:
                  + "".join(f"<th>{html.escape(w)}</th>" for w in ep["windows"]) + "</tr>"
                  + "".join(f"<tr><td class=name>{html.escape(n)}</td>" + "".join(cell(x) for x in ep["table"][n]) + "</tr>"
                            for n in ep["order"]) + "</table></div>")
+    objective = (f"{ep['objective_ms']:g} ms, " + {"application": "the p95 objective of the application",
+                                                    "staircase": "the p95 break criterion of the staircase"}.get(
+        ep.get("objective_from"), "a default: the application has no p95 objective")) if ep else "–"
     c = report["criteria"]
     crit = ("" if c.get("max_error_pct") is None else
             f"<p class=muted>Break criterion: more than {c['max_error_pct']:g} % server errors"
@@ -277,7 +289,7 @@ x1 = {_fmt((report.get('x1') or {}).get('rps'), 4)} req/s, the normal traffic of
 <th>4xx</th></tr>{steps}</table></div>
 <h2>Endpoints: which give way first</h2>
 <p class="muted">p95 of each endpoint at every step (from the requests JMeter recorded), with the share of its requests
-above the objective. In red, above the objective or with more than 1 % server errors.</p>
+above the objective ({objective}). In red, above the objective or with more than 1 % server errors.</p>
 {endpoints}
 <h2>What saturated first</h2>
 <p class="muted">In the order each resource reached its threshold; the step that was running then; and its peak in the
